@@ -21,6 +21,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Meta.XR.Samples;
 using UnityEngine;
 
 /// <summary>
@@ -32,8 +33,12 @@ using UnityEngine;
 ///
 /// There is a fallback for running scene capture if no rooms were found.
 /// </summary>
+[MetaCodeSample("CoreSDK-MixedReality")]
 public class BasicSceneManager : MonoBehaviour
 {
+    [SerializeField] private Transform _trackingSpace;
+    [SerializeField] private Material _material;
+
     void Start()
     {
         LoadSceneAsync();
@@ -71,6 +76,7 @@ public class BasicSceneManager : MonoBehaviour
             await CreateSceneAnchors(roomObject, children);
         }).ToList();
         await Task.WhenAll(tasks);
+
     }
 
     async Task CreateSceneAnchors(GameObject roomGameObject, List<OVRAnchor> anchors)
@@ -91,12 +97,13 @@ public class BasicSceneManager : MonoBehaviour
             if (anchor.TryGetComponent(out OVRSemanticLabels labels))
                 labels.GetClassifications(classifications);
 
+
             // create and parent Unity game object
             var gameObject = new GameObject(string.Join(',', classifications));
             gameObject.transform.SetParent(roomGameObject.transform);
 
             // set location and create objects for 2D, 3D, triangle mesh
-            var helper = new SceneManagerHelper(gameObject);
+            var helper = new SceneManagerHelper(gameObject, _trackingSpace, _material);
             helper.SetLocation(locatable);
 
             if (anchor.TryGetComponent(out OVRBounded2D b2d) && b2d.IsEnabled)

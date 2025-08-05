@@ -20,9 +20,21 @@
 
 using System.Runtime.CompilerServices;
 
-[assembly: InternalsVisibleTo("EditModeTests")]
+[assembly: InternalsVisibleTo("Oculus.VR.EditModeTests")]
 [assembly: InternalsVisibleTo("Oculus.VR.Scripts.Editor")]
 [assembly: InternalsVisibleTo("Oculus.Interaction.OVR.Editor")]
 [assembly: InternalsVisibleTo("Meta.XR.BuildingBlocks.Editor")]
+[assembly: InternalsVisibleTo("Meta.XR.MultiplayerBlocks.Shared.Editor")]
 [assembly: InternalsVisibleTo("Meta.XR.Editor.Tags")]
-[assembly: InternalsVisibleTo("Meta.XR.GuidedSetups.Editor")]
+[assembly: InternalsVisibleTo("Meta.XR.Guides.Editor")]
+[assembly: InternalsVisibleTo("Meta.XR.Editor.PlayCompanion")]
+[assembly: InternalsVisibleTo("MetaXrSimulator.Editor")]
+[assembly: InternalsVisibleTo("Meta.XR.BuildingBlocks.DepthAPI.Editor")]
+[assembly: InternalsVisibleTo("Meta.XR.ImmersiveDebugger.Editor")]
+[assembly: InternalsVisibleTo("Meta.XR.Editor.TelemetryUI")]
+[assembly: InternalsVisibleTo("Meta.XR.Editor.Notifications")]
+[assembly: InternalsVisibleTo("Meta.XR.Editor.Guide.About")]
+[assembly: InternalsVisibleTo("Meta.XR.RuntimeOptimizer.Editor")]
+
+
+[assembly: InternalsVisibleTo("Meta.XR.Editor.UPST.Notifications")]

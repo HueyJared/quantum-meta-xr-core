@@ -20,33 +20,73 @@
 
 using Unity.Netcode;
 using UnityEngine;
+using Meta.XR.MultiplayerBlocks.Shared;
 using Random = UnityEngine.Random;
 
 #if META_AVATAR_SDK_DEFINED
 using Oculus.Avatar2;
-using Meta.XR.MultiplayerBlocks.Shared;
 #endif // META_AVATAR_SDK_DEFINED
 
 namespace Meta.XR.MultiplayerBlocks.NGO
 {
+    /// <summary>
+    /// The class responsible for spawning an Avatar when using Unity Netcode for Gameobjects.
+    /// The spawning may happen on <c>Awake()</c> if <see cref="loadAvatarWhenConnected"/> is set to <c>true</c> or at any
+    /// time chosen by the developer by calling <see cref="SpawnAvatar"/>.
+    /// For more information on the Meta Avatars SDK, see https://developer.oculus.com/documentation/unity/meta-avatars-overview/.
+    /// </summary>
     public class AvatarSpawnerNGO : NetworkBehaviour
     {
 #pragma warning disable CS0414 // If Avatar SDK not installed these fields are not used, disable warning but retain serialization
         [Tooltip("Control when you want to load the avatar.")]
         [SerializeField]
         private bool loadAvatarWhenConnected = true;
+
         [SerializeField] internal GameObject avatarPrefab;
-        [Tooltip("If you're using Avatar Sample Assets as fallback avatars, and has manually adapted the preset zip file " +
-                 "for optimizing app size. Change this to the size of available avatars count in the preset zip file.")]
-        // developer might want to delete some avatars from the sample asset zip
+        [SerializeField] internal GameObject avatarPrefabSdk28Plus;
+
+        [Tooltip("Specify the number of available avatars. This value depends on the SDK version.")]
+        // Developers might want to delete some avatars from the sample asset zip
         // e.g. the game has a maximum player count, they won't need more unique sample avatars
-        [SerializeField] private int preloadedSampleAvatarSize = 32;
-        [Tooltip("Reduce quality automatically to improve performance when many avatars are spawned.")]
-        [SerializeField] private bool dynamicLOD = true;
+        [SerializeField] private int preloadedSampleAvatarSize = 6;
+
+        [Tooltip("Adjust the level of detail used when streaming the avatars.")]
+        [SerializeField]
+        private AvatarStreamLOD avatarStreamLOD = AvatarStreamLOD.Medium;
+
+        [Tooltip("Adjust the update interval used when streaming the avatars.")]
+        [SerializeField]
+        private float avatarUpdateIntervalInSec = 0.08f;
 #pragma warning restore CS0414
 
 #if META_AVATAR_SDK_DEFINED
         private PlatformInfo? _platformInfo;
+
+        private void OnEnable()
+        {
+            AvatarEntity.OnSpawned += HandleAvatarSpawned;
+        }
+
+        private void OnDisable()
+        {
+            AvatarEntity.OnSpawned -= HandleAvatarSpawned;
+        }
+
+private void OnValidate()
+        {
+#if META_AVATAR_SDK_28_OR_NEWER
+            const int maxAllowedValue = 17;
+#else
+            const int maxAllowedValue = 32;
+#endif
+            preloadedSampleAvatarSize = Mathf.Clamp(preloadedSampleAvatarSize, 1, maxAllowedValue);
+        }
+
+        private void HandleAvatarSpawned(IAvatarStreamConfig streamConfig)
+        {
+            streamConfig.SetAvatarStreamLOD(avatarStreamLOD);
+            streamConfig.SetAvatarUpdateIntervalInS(avatarUpdateIntervalInSec);
+        }
 
         private void Awake()
         {
@@ -74,7 +114,8 @@ namespace Meta.XR.MultiplayerBlocks.NGO
         private void OnEntitlementFinished(PlatformInfo info)
         {
             _platformInfo = info;
-            Debug.Log($"Entitlement callback: isEntitled: {info.IsEntitled} Name: {info.OculusUser?.OculusID} UserID: {info.OculusUser?.ID}");
+            Debug.Log(
+                $"Entitlement callback: isEntitled: {info.IsEntitled} Name: {info.OculusUser?.OculusID} UserID: {info.OculusUser?.ID}");
 
             if (info.IsEntitled)
             {
@@ -89,6 +130,10 @@ namespace Meta.XR.MultiplayerBlocks.NGO
 #endif // META_PLATFORM_SDK_DEFINED
 
         // ReSharper disable once MemberCanBePrivate.Global
+        /// <summary>
+        /// Spawns the Avatar.
+        /// </summary>
+        /// <remarks>This is called automatically on <c>Awake()</c> if <see cref="loadAvatarWhenConnected"/> is set to <c>true</c>.</remarks>
         public void SpawnAvatar()
         {
             ulong oculusId = 0;
@@ -103,11 +148,15 @@ namespace Meta.XR.MultiplayerBlocks.NGO
         [ServerRpc(RequireOwnership = false)]
         private void SpawnAvatarServerRpc(ulong oculusId, ServerRpcParams serverRpcParams = default)
         {
+#if META_AVATAR_SDK_28_OR_NEWER
+            var go = Instantiate(avatarPrefabSdk28Plus);
+#else
             var go = Instantiate(avatarPrefab);
+#endif
+
             go.GetComponent<NetworkObject>().SpawnWithOwnership(serverRpcParams.Receive.SenderClientId);
             go.GetComponent<AvatarBehaviourNGO>().LocalAvatarIndex = Random.Range(0, preloadedSampleAvatarSize - 1);
             go.GetComponent<AvatarBehaviourNGO>().OculusId = oculusId;
-            go.GetComponent<AvatarBehaviourNGO>().DynamicLOD = dynamicLOD;
         }
 #endif // META_AVATAR_SDK_DEFINED
     }

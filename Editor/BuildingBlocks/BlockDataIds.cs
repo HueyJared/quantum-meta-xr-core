@@ -37,6 +37,8 @@ namespace Meta.XR.BuildingBlocks.Editor
         public const string SharedSpatialAnchorCore = "975428dc-db04-4e43-be4a-232f192cd3eb";
         public const string ControllerButtonsMapper = "80aa2eb2-af2f-40a9-ad9e-18044ce65bee";
         public const string RoomMesh = "6b8a377d-05de-449b-a9c4-8ed22606f71c";
+        public const string Occlusion = "c1dbe32c-fed2-4835-8e6a-3fbb4f4f4315";
+        public const string MRUK = "d4413f4f-542f-451f-92ee-4801f27d676a";
 
         // Utilities
         public const string Cube = "7358e191-33b7-43ca-b066-b2f00531ac66";
@@ -50,9 +52,17 @@ namespace Meta.XR.BuildingBlocks.Editor
         public const string SyntheticHands = "6b67162c-2460-4766-a931-980388647573";
         public const string ThrowableItem = "803f3803-bb5e-464a-ac45-dad44c840fb6";
 
+        // Audio SDK
+        public const string SpatialAudio = "6737262b-4fab-4779-a38b-fe74012fa505";
+
+        public const string SpeechToTextBlock = "af49bc82-4174-46e0-b1e4-40f1c05b4908";
+        public const string TextToSpeech = "ab791591-5ee2-431a-93e7-1749d1b5ad8f";
+        public const string Haptics = "ad78e7c1-6a4d-422e-99f0-5b1a1ae07f6f";
+
 
         // Multiplayer Blocks
         public const string IAutoMatchmaking = "d45b4309-f823-42e4-b871-0f58e8e647d8";
+        public const string ICustomMatchmaking = "c5bea02f-8079-4142-87f9-56da5993f861";
         public const string AutoMatchmakingNGOInstallationRoutine = "0d740637-ae4c-40f5-98e2-1a9bac152d35";
         public const string AutoMatchmakingFusionInstallationRoutine = "6436b892-b7d4-4073-8113-00ab41af3be1";
 
@@ -70,6 +80,8 @@ namespace Meta.XR.BuildingBlocks.Editor
 
         public const string ControllerTeleporter = "3503368f-ae74-4ba8-a0c1-cf904f4bf5b6";
         public const string PlatformInit = "40089589-8290-4ae3-a056-d9ca1ccaa35a";
+        public const string IFriendsMatchmaking = "a29fd151-3fe0-46e4-8ae6-c899e8b9be35";
+        public const string LocalMatchmaking = "9141594f-eab4-43f9-b05e-17f2f40db586";
 
         public const string PlayerVoiceChat = "5523ee0f-69d0-4e9f-b4b3-1ca61874f631";
         public const string PlayerVoiceChatFusionInstallationRoutine = "ca29a203-ad6d-4c65-ae37-ffab1dc8a165";

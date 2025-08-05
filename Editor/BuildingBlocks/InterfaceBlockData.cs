@@ -28,9 +28,28 @@ namespace Meta.XR.BuildingBlocks.Editor
 {
     public class InterfaceBlockData : BlockData
     {
+        // Stateful singleton of the current VariantsSelection
+        internal static VariantsSelection Selection = new();
+
+        internal InstallationRoutine SelectedRoutine => _selectedRoutine;
         private InstallationRoutine _selectedRoutine;
 
         protected override bool UsesPrefab => false;
+
+        internal new virtual IReadOnlyCollection<InstallationStepInfo> InstallationSteps(VariantsSelection selection)
+        {
+            var installationSteps = new List<InstallationStepInfo>();
+            var routines = GetAvailableInstallationRoutines().ToList();
+            foreach (var routine in routines)
+            {
+                if (routine.Fits(selection))
+                {
+                    installationSteps.AddRange(routine.GetInstallationSteps(selection));
+                    break;
+                }
+            }
+            return installationSteps;
+        }
 
         private void Awake()
         {
@@ -44,27 +63,34 @@ namespace Meta.XR.BuildingBlocks.Editor
             block.InstallationRoutineCheckpoint = _selectedRoutine.ToCheckpoint();
         }
 
-        internal override bool CanBeAdded => HasInstallationRoutine && base.CanBeAdded;
+        internal override bool IsInstallable => HasInstallationRoutine && base.IsInstallable;
 
-        internal IReadOnlyList<string> ComputeMissingPackageDependencies(VariantsSelection selection)
+        internal override bool IsInteractable =>
+            HasInstallationRoutine
+            && !HasMissingDependencies
+            && !IsSingletonAndAlreadyPresent
+            && !Utils.IsApplicationPlaying();
+
+        internal static IEnumerable<BlockData> ComputeOptionalDependencies(InterfaceBlockData blockData, VariantsSelection selection)
         {
-            return ComputePackageDependencies(this, selection, new HashSet<string>())
-                .Where(packageId => !Utils.IsPackageInstalled(packageId)).ToList();
+            var possibleRoutines = selection.ComputePossibleInstallationRoutines(blockData);
+            var idealRoutine = selection.ComputeIdealInstallationRoutine(possibleRoutines);
+            return idealRoutine != null ? idealRoutine.ComputeOptionalDependencies() : Enumerable.Empty<BlockData>();
         }
 
-        internal static IEnumerable<string> ComputePackageDependencies(InterfaceBlockData blockData, VariantsSelection selection)
+        private static HashSet<string> ComputePackageDependencies(InterfaceBlockData blockData, VariantsSelection selection)
         {
-            var possibleRoutines = InstallationRoutineSelector.ComputePossibleRoutines(blockData);
+            var possibleRoutines = selection.ComputePossibleInstallationRoutines(blockData);
             var idealRoutine = selection.ComputeIdealInstallationRoutine(possibleRoutines);
             var dependencies = blockData.PackageDependencies ?? Enumerable.Empty<string>();
             if (idealRoutine != null)
             {
                 dependencies = dependencies.Concat(idealRoutine.ComputePackageDependencies(selection) ?? Enumerable.Empty<string>());
             }
-            return dependencies;
+            return dependencies.ToHashSet();
         }
 
-        private static HashSet<string> ComputePackageDependencies(InterfaceBlockData blockData, VariantsSelection selection, HashSet<string> set)
+        internal static HashSet<string> ComputePackageDependencies(InterfaceBlockData blockData, VariantsSelection selection, HashSet<string> set)
         {
             foreach (var packageDependency in ComputePackageDependencies(blockData, selection))
             {
@@ -88,11 +114,17 @@ namespace Meta.XR.BuildingBlocks.Editor
 
         internal override async Task<List<GameObject>> InstallWithDependencies(List<GameObject> selectedGameObjects)
         {
-            InstallationRoutineSelector.Selection.Setup(this);
+            Selection.SetupForSelection(this);
 
             try
             {
-                _selectedRoutine = await InstallationRoutineSelector.GetSelected(this);
+                _selectedRoutine = await Selection.SelectInstallationRoutine(this);
+
+                if (Selection.Canceled)
+                {
+                    throw new InstallationCancelledException();
+                }
+
                 var createdObjects = new List<GameObject>();
                 if (_selectedRoutine != null)
                 {
@@ -103,14 +135,14 @@ namespace Meta.XR.BuildingBlocks.Editor
                 }
                 // reset the static caches
                 _selectedRoutine = null;
-                InstallationRoutineSelector.Selection.Release(this);
+                Selection.Release(this);
                 return createdObjects;
             }
             catch (Exception)
             {
                 // reset the static caches
                 _selectedRoutine = null;
-                InstallationRoutineSelector.Selection.Release(this, true);
+                Selection.Release(this, true);
                 throw;
             }
         }
@@ -122,6 +154,10 @@ namespace Meta.XR.BuildingBlocks.Editor
 
         protected override async Task<List<GameObject>> InstallRoutineAsync(GameObject selectedGameObject)
             => await _selectedRoutine.InstallAsync(this, selectedGameObject);
+
+        internal override IEnumerable<OVRConfigurationTask> GetAssociatedRules(BuildingBlock block)
+            => Utils.GetInstallationRoutine(block.InstallationRoutineCheckpoint?.InstallationRoutineId)
+                ?.GetAssociatedRules(block) ?? Enumerable.Empty<OVRConfigurationTask>();
 
         #region InstallationRoutine
 

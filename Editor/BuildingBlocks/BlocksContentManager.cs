@@ -18,21 +18,15 @@
  * limitations under the License.
  */
 
-#if !(UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || (UNITY_ANDROID && !UNITY_EDITOR))
-#define OVRPLUGIN_UNSUPPORTED_PLATFORM
-#endif
-
 using System;
-using System.Collections;
 using System.Collections.Generic;
-using System.Globalization;
-using System.IO;
 using System.Linq;
-using Assets.Oculus.VR.Editor;
+using System.Text;
+using System.Threading.Tasks;
 using Meta.XR.Editor.Tags;
+using Oculus.VR.Editor.Utils;
 using UnityEditor;
 using UnityEngine;
-using UnityEngine.Networking;
 
 namespace Meta.XR.BuildingBlocks.Editor
 {
@@ -40,73 +34,66 @@ namespace Meta.XR.BuildingBlocks.Editor
     internal static class BlocksContentManager
     {
         private const double CacheDurationInHours = 6;
-        private static string CacheDirectory => Path.Combine(Path.GetTempPath(), "Meta", "Unity", "Editor");
-        private static string CacheFilePath => Path.Combine(CacheDirectory, "bb_content.json");
+        private const string CommonTag = "Common";
 
-        private static string LastDownloadTimestampKey =>
-            $"BlocksContentManager.LastDownloadTimestamp.{SdkVersion.GetValueOrDefault(0)}";
+        private const string DownloadPath = "https://www.facebook.com/building-blocks-content";
+
+        private static readonly RemoteContentDownloader Downloader;
 
         private static BlockData[] _contentFilter;
-        private static OVRPlatformTool.EditorCoroutine _editorCoroutine;
 
-#if OVRPLUGIN_UNSUPPORTED_PLATFORM
-        private static int? SdkVersion => null;
-#else
-        private static int? SdkVersion => OVRPlugin.version.Minor - 32;
-#endif
+        private static Dictionary<string, BlockModifiableProperty[]> _blockModifiableProperties;
+
+        private static Dictionary<Tag, BlockUrl[]> _documentationsData;
+
+        internal static readonly HashSet<Tag> RemoteCollectionTags = new();
+        private static readonly Dictionary<Tag, List<Editor.BlockData>> RemoteCollections = new();
 
         static BlocksContentManager()
         {
-            if (HasValidCache())
+            Downloader = new RemoteContentDownloader(CacheDurationInHours, "bb_content.json", DownloadPath);
+#pragma warning disable CS4014
+            InitializeAsync();
+#pragma warning restore CS4014
+        }
+
+        private static async Task InitializeAsync()
+        {
+            var successfulLoad = await Reload(false);
+            if (!successfulLoad)
             {
-                if (LoadCache())
-                {
-                    return;
-                }
-
-                ClearCache();
+                await Reload(true);
             }
-
-            StartDownload(onComplete: RecordCache);
         }
 
-        #region Data Caching
-
-        private static bool HasValidCache()
+        public static async Task<bool> Reload(bool forceRedownload)
         {
-            var lastDownloadTimestamp = SessionState.GetString(LastDownloadTimestampKey, null);
-            if (!File.Exists(CacheFilePath) || string.IsNullOrEmpty(lastDownloadTimestamp))
+            if (forceRedownload)
             {
-                return false;
+                Downloader.ClearCache();
             }
-
-            var lastDownloadTime = DateTime.Parse(lastDownloadTimestamp, CultureInfo.InvariantCulture);
-            return DateTime.Now - lastDownloadTime <= TimeSpan.FromHours(CacheDurationInHours);
+            var (success, jsonData) = await Downloader.RefreshAndLoad();
+            return success && LoadContentJsonData(jsonData);
         }
 
-        private static bool LoadCache()
+        public static BlockModifiableProperty[] GetBlockModifiablePropertyById(string blockId)
         {
-            return SetContentJsonData(File.ReadAllText(CacheFilePath));
+            return _blockModifiableProperties == null
+                ? Array.Empty<BlockModifiableProperty>()
+                : _blockModifiableProperties.GetValueOrDefault(blockId, Array.Empty<BlockModifiableProperty>());
         }
 
-        private static void RecordCache(string jsonData)
+        internal static BlockUrl[] GetBlockUrls(Tag tag)
         {
-            Directory.CreateDirectory(CacheDirectory);
-            File.WriteAllText(CacheFilePath, jsonData);
-            SessionState.SetString(LastDownloadTimestampKey, DateTime.Now.ToString(CultureInfo.InvariantCulture));
+            if (_documentationsData == null)
+                return Array.Empty<BlockUrl>();
+
+            return _documentationsData.TryGetValue(tag, out var urls) ? urls : Array.Empty<BlockUrl>();
         }
 
-        private static void ClearCache()
-        {
-            if (File.Exists(CacheFilePath))
-            {
-                File.Delete(CacheFilePath);
-            }
+        // For common / generic docs related to building blocks.
+        internal static BlockUrl[] GetCommonDocs() => GetBlockUrls(CommonTag);
 
-            SessionState.EraseString(LastDownloadTimestampKey);
-        }
-
-        #endregion
 
         #region Data Parsing
 
@@ -118,42 +105,145 @@ namespace Meta.XR.BuildingBlocks.Editor
             public string blockName;
             public string description;
             public string[] tags;
+            public BlockModifiableProperty[] modifiableProperties;
+        }
+
+        [Serializable]
+        internal struct BlockModifiableProperty
+        {
+            public string highlightIdentifier;
+            public string name;
+            public string description;
+
+        }
+        [Serializable]
+        internal struct BlockDocumentation
+        {
+            public string tag;
+            public BlockUrl[] urls;
+        }
+
+        [Serializable]
+        internal struct BlockUrl
+        {
+            public string title;
+            public string url;
         }
 
         [Serializable]
         internal struct BlockDataResponse
         {
             public BlockData[] content;
+            public BlockDocumentation[] docs;
+            public TagsData tags;
+        }
+
+        [Serializable]
+        internal struct TagsData
+        {
+            public CollectionTag[] collections;
+            public FeatureTag[] features;
+        }
+
+        [Serializable]
+        internal struct CollectionTag
+        {
+            public string tag;
+            public string description;
+            public BlockData[] blocks;
+        }
+
+        [Serializable]
+        internal struct FeatureTag
+        {
+            public string tag;
         }
         // ReSharper restore InconsistentNaming
 
-        internal static BlockData[] ParseJsonData(string jsonData)
+        internal static BlockDataResponse ParseJsonData(string jsonData)
         {
+            BlockDataResponse response;
             try
             {
-                var response = JsonUtility.FromJson<BlockDataResponse>(jsonData);
-                return response.content;
+                response = JsonUtility.FromJson<BlockDataResponse>(jsonData);
             }
             catch (Exception)
             {
-                return null;
+                response = default;
             }
+
+            response.content ??= Array.Empty<BlockData>();
+            response.docs ??= Array.Empty<BlockDocumentation>();
+            response.tags.collections ??= Array.Empty<CollectionTag>();
+            response.tags.features ??= Array.Empty<FeatureTag>();
+
+            return response;
         }
 
         #endregion
 
-        #region Blocks TextureContent
+        #region Blocks Content
 
-        internal static bool SetContentJsonData(string jsonData)
+        internal static bool LoadContentJsonData(string jsonData)
         {
-            _contentFilter = ParseJsonData(jsonData);
-            return _contentFilter != null;
+            var response = ParseJsonData(jsonData);
+
+            _contentFilter = response.content;
+
+            ParseModifiableProperties(response);
+
+            ParseDocumentations(response);
+
+            ParseTagsData(response);
+
+            return _contentFilter is { Length: > 0 };
         }
 
-        internal static void ClearContent()
+        private static void ParseModifiableProperties(BlockDataResponse response)
         {
-            _contentFilter = null;
-            ClearCache();
+            if (response.content is { Length: > 0 })
+            {
+                _blockModifiableProperties = response.content
+                    .ToDictionary(item => item.id, item => item.modifiableProperties);
+            }
+        }
+
+        private static void ParseDocumentations(BlockDataResponse response)
+        {
+            _documentationsData = new Dictionary<Tag, BlockUrl[]>();
+            foreach (var doc in response.docs)
+            {
+                _documentationsData[doc.tag] = doc.urls;
+            }
+
+        }
+        private static void ParseTagsData(BlockDataResponse response)
+        {
+            RemoteCollections.Clear();
+            RemoteCollectionTags.Clear();
+
+            foreach (var collection in response.tags.collections)
+            {
+                var tag = new Tag(collection.tag);
+
+                // Currently we don't support any new Collection tag coming from remote
+                if (!CustomTagBehaviors.CollectionTags.Contains(tag))
+                    continue;
+
+                RemoteCollectionTags.Add(tag);
+                RemoteCollections.TryAdd(tag, new());
+
+                foreach (var block in collection.blocks ?? Array.Empty<BlockData>())
+                {
+                    var blockData = Utils.GetBlockData(block.id);
+                    if (blockData != null &&
+                        !RemoteCollections[tag].Contains(blockData) &&
+                        _contentFilter.Any(b => b.id == block.id))
+                    {
+                        RemoteCollections[tag].Add(blockData);
+                    }
+                }
+            }
         }
 
         public static IReadOnlyList<BlockBaseData> FilterBlockWindowContent(IReadOnlyList<BlockBaseData> content)
@@ -161,7 +251,7 @@ namespace Meta.XR.BuildingBlocks.Editor
             return FilterBlockWindowContent(content, _contentFilter);
         }
 
-        private static void ClearOverrides(IEnumerable<BlockBaseData> content)
+        private static void ClearBlocksOverrides(IEnumerable<BlockBaseData> content)
         {
             foreach (var block in content)
             {
@@ -174,9 +264,9 @@ namespace Meta.XR.BuildingBlocks.Editor
         internal static IReadOnlyList<BlockBaseData> FilterBlockWindowContent(IReadOnlyList<BlockBaseData> content,
             BlockData[] contentFilter)
         {
-            if (contentFilter == null)
+            if (contentFilter == null || contentFilter.Length == 0)
             {
-                ClearOverrides(content);
+                ClearBlocksOverrides(content);
                 return content;
             }
 
@@ -211,49 +301,11 @@ namespace Meta.XR.BuildingBlocks.Editor
             return tagArray;
         }
 
-        #endregion
 
-        #region Data Download
-
-        private static IEnumerator DownloadContent(Action<string> onComplete)
+        public static IReadOnlyCollection<BlockBaseData> GetCollection(CollectionTagBehavior collection)
         {
-            using var marker = new OVRTelemetryMarker(OVRTelemetryConstants.BB.MarkerId.DownloadContent);
-
-            var path = "https://www.facebook.com/building-blocks-content";
-
-            if (SdkVersion.HasValue)
-            {
-                path += $"?sdk_version={SdkVersion.Value}";
-            }
-
-            using var request = UnityWebRequest.Get(path);
-
-            yield return request.SendWebRequest();
-
-            while (request.result == UnityWebRequest.Result.InProgress)
-            {
-                yield return null;
-            }
-
-            if (request.result != UnityWebRequest.Result.Success)
-            {
-                marker.SetResult(OVRPlugin.Qpl.ResultType.Fail);
-                yield break;
-            }
-
-            var jsonData = request.downloadHandler.text;
-            SetContentJsonData(jsonData);
-            onComplete?.Invoke(jsonData);
-        }
-
-        internal static void StartDownload(Action<string> onComplete = null)
-        {
-            if (_editorCoroutine != null && !_editorCoroutine.GetCompleted())
-            {
-                _editorCoroutine.Stop();
-            }
-
-            _editorCoroutine = OVRPlatformTool.EditorCoroutine.Start(DownloadContent(onComplete));
+            if (collection == null) return null;
+            return RemoteCollections.GetValueOrDefault(collection.Tag, null);
         }
 
         #endregion

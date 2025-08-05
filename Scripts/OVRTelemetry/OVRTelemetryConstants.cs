@@ -29,7 +29,6 @@ internal static class OVRTelemetryConstants
         public static class MarkerId
         {
             public const int Init = 163069401;
-            public const int Consent = 163056770;
         }
 
         public static class AnnotationTypes
@@ -37,21 +36,13 @@ internal static class OVRTelemetryConstants
             public const string ProjectName = "ProjectName";
             public const string ProjectGuid = "ProjectGuid";
             public const string Origin = "Origin";
-            public const string EngineVersion = "developer_platform_version";
             public const string BatchMode = "BatchMode";
+            public const string ProcessorType = "ProcessorType";
         }
 
-        public enum ConsentOrigins
-        {
-            Popup,
-            Settings,
-            Legacy
-        }
+        public static readonly MarkerPoint InitializeInsightPassthrough = new("InitializeInsightPassthrough");
 
-        public static readonly MarkerPoint InitializeInsightPassthrough =
-            new MarkerPoint("InitializeInsightPassthrough");
-
-        public static readonly MarkerPoint InitPermissionRequest = new MarkerPoint("InitPermissionRequest");
+        public static readonly MarkerPoint InitPermissionRequest = new("InitPermissionRequest");
     }
 
     public static class Editor
@@ -60,7 +51,9 @@ internal static class OVRTelemetryConstants
         public static class MarkerId
         {
             public const int Start = 163067235;
+            public const int Build = 163066733;
             public const int ComponentAdd = 163060094;
+            public const int FeaturesInScene = 163069415;
         }
 
         public static class AnnotationType
@@ -68,6 +61,7 @@ internal static class OVRTelemetryConstants
             public const string ComponentName = "ComponentName";
             public const string AssemblyName = "AssemblyName";
             public const string UsesProSkin = "UsesProSkin";
+            public const string Origin = "Origin";
         }
     }
 
@@ -84,7 +78,6 @@ internal static class OVRTelemetryConstants
             public const int RemoveSDK = 163067560;
             public const int InstallBlockData = 163065449;
             public const int OpenSceneWithBlock = 163063649;
-            public const int DownloadContent = 163067281;
             public const int VariantsWindowFlow = 163065580;
             public const int VariantsWindowOpen = 163068476;
         }
@@ -100,6 +93,11 @@ internal static class OVRTelemetryConstants
             public const string SceneSizeInB = "SceneSizeInB";
             public const string InstallationRoutineId = "InstallationRoutineId";
             public const string InstallationRoutineData = "InstallationRoutineData";
+            public const string BlocksCount = "BlocksCount";
+        }
+
+        public static class Origins
+        {
         }
     }
 
@@ -108,36 +106,13 @@ internal static class OVRTelemetryConstants
         [Markers]
         public static class MarkerId
         {
-            public const int OpenSSAWindow = 163069502;
-            public const int CloseSSAWindow = 163064312;
             public const int SetAppIdFromGuidedSetup = 163061548;
-            public const int URLOpen = 163066819;
         }
 
         public static class AnnotationType
         {
-            public const string ActionTrigger = "action_trigger";
             public const string HasAppId = "app_id_exist";
-            public const string GSTSource = "gst_source";
-            public const string URL = "url";
-        }
-    }
-
-    public static class XRSim
-    {
-        [Markers]
-        public static class MarkerId
-        {
-            public const int SESInteraction = 163056472;
-            public const int ToggleState = 163059165;
-            public const int EditorRun = 163063015;
-        }
-
-        public static class AnnotationType
-        {
-            public const string IsActive = "active";
-            public const string Action = "action";
-            public const string XRSimEnabled = "xrsimenabled";
+            public const string HasNewVersionAvailable = "new_version_available";
         }
     }
 
@@ -157,10 +132,104 @@ internal static class OVRTelemetryConstants
             public const string UsingBasicPrefabs = "basic_prefabs";
             public const string UsingPrefabOverrides = "prefab_overrides";
             public const string ActiveRoomsOnly = "active_rooms_only";
-            public const string ReturnToRooms = "return_to_rooms";
             public const string Guid = "Guid";
             public const string BuildTarget = "BuildTarget";
             public const string RuntimePlatform = "RuntimePlatform";
+            public const string Features = "Features";
+            public const string EnabledSettings = "FeaturesSupportInSettings";
+        }
+    }
+
+    public static class Feedback
+    {
+        [Markers]
+        public static class MarkerId
+        {
+            public const int SubmitFeedback = 163059978;
+        }
+
+        public static class AnnotationType
+        {
+            public const string ToolName = "ToolName";
+        }
+    }
+
+    public static class Utils
+    {
+        [Markers]
+        public static class MarkerId
+        {
+            public const int DownloadContent = 163067281;
+        }
+
+        public static class AnnotationType
+        {
+            public const string ErrorMessage = "error_message";
+            public const string StatusCode = "status_code";
+            public const string ContentType = "content_type";
+        }
+    }
+
+    public static class ProjectSettings
+    {
+        [Markers]
+        public static class MarkerId
+        {
+            public const int RenderThreadingMode = 163060994;
+            public const int RenderingPath = 163068301;
+            public const int XrPluginType = 163069107;
+        }
+
+        public static class AnnotationType
+        {
+            public const string RenderThreadingMode = "render_threading_mode";
+            public const string RenderingPath = "rendering_path";
+            public const string XrPluginType = "xr_plugin_type";
+        }
+
+        public enum FoveatedRenderingMode
+        {
+            Unknown,
+            FixedFoveatedRendering,
+            EyeTrackedFoveatedRendering,
+        }
+
+        public enum FoveatedRenderingAPI
+        {
+            Unknown,
+            Legacy,
+            SRP
+        }
+
+        public enum DepthSubmissionMode
+        {
+            Unknown,
+            None,
+            Depth16Bit,
+            Depth24Bit,
+        }
+
+        public enum RenderThreadingMode
+        {
+            Unknown,
+            Multithreaded,
+            LegacyGraphicsJobs,
+            NativeGraphicsJobs
+        }
+
+        public enum RenderingPath
+        {
+            Unknown,
+            Forward,
+            ForwardPlus,
+            Deferred
+        }
+
+        public enum XrPlugin
+        {
+            Unknown,
+            Oculus,
+            OpenXR
         }
     }
 

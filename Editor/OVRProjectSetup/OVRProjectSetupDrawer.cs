@@ -21,13 +21,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Meta.XR.Editor.Id;
+using Meta.XR.Editor.ToolingSupport;
 using Meta.XR.Editor.UserInterface;
 using UnityEditor;
 using UnityEngine;
-using static Meta.XR.Editor.UserInterface.Styles;
+using Meta.XR.Editor.Settings;
 using static Meta.XR.Editor.UserInterface.Styles.Constants;
-using static Meta.XR.Editor.UserInterface.Styles.Colors;
-using static Meta.XR.Editor.UserInterface.Styles.Contents;
+using Utils = Meta.XR.Editor.UserInterface.Utils;
 
 internal class OVRProjectSetupDrawer
 {
@@ -37,6 +38,8 @@ internal class OVRProjectSetupDrawer
         {
             public const float FixButtonWidth = 64.0f;
             public const float FixAllButtonWidth = 80.0f;
+            public const float MarkAsFixedButtonWidth = 100.0f;
+            public const float UnmarkAsFixedButtonWidth = 110.0f;
             public const float GroupSelectionWidth = 244.0f;
             public const float LabelWidth = 96f;
             public const float TitleLabelWidth = 196f;
@@ -103,6 +106,20 @@ internal class OVRProjectSetupDrawer
                 fixedWidth = Constants.FixAllButtonWidth,
             };
 
+            internal readonly GUIStyle MarkAsFixedButton = new GUIStyle(EditorStyles.miniButton)
+            {
+                margin = new RectOffset(0, 10, 2, 2),
+                stretchWidth = false,
+                fixedWidth = Constants.MarkAsFixedButtonWidth,
+            };
+
+            internal readonly GUIStyle UnmarkAsFixedButton = new GUIStyle(EditorStyles.miniButton)
+            {
+                margin = new RectOffset(0, 10, 2, 2),
+                stretchWidth = false,
+                fixedWidth = Constants.UnmarkAsFixedButtonWidth
+            };
+
             internal readonly GUIStyle InlinedIconStyle = new GUIStyle(EditorStyles.label)
             {
                 margin = new RectOffset(0, 0, 0, 0),
@@ -163,17 +180,59 @@ internal class OVRProjectSetupDrawer
         public static GUIStylesContainer GUIStyles => _guiStyles ??= new GUIStylesContainer();
     }
 
-    private readonly OVRProjectSetupSettingBool _showOutstandingItems =
-        new OVRProjectSetupUserSettingBool("ShowOutstandingItems", true);
+    private readonly CustomBool _showOutstandingItems =
+        new UserBool()
+        {
+            Owner = OVRProjectSetup.ToolDescriptor,
+            Uid = "ShowOutstandingItems",
+            Default = true,
+            SendTelemetry = false
+        };
 
-    private readonly OVRProjectSetupSettingBool _showRecommendedItems =
-        new OVRProjectSetupUserSettingBool("ShowRecommendedItems", true);
+    private readonly CustomBool _showManuallyFixableOutstandingItems =
+        new UserBool()
+        {
+            Owner = OVRProjectSetup.ToolDescriptor,
+            Uid = "ShowManuallyFixableOutstandingItems",
+            Default = true,
+            SendTelemetry = false
+        };
 
-    private readonly OVRProjectSetupSettingBool _showVerifiedItems =
-        new OVRProjectSetupUserSettingBool("ShowVerifiedItems", false);
+    private readonly CustomBool _showRecommendedItems =
+        new UserBool()
+        {
+            Owner = OVRProjectSetup.ToolDescriptor,
+            Uid = "ShowRecommendedItems",
+            Default = true,
+            SendTelemetry = false
+        };
 
-    private readonly OVRProjectSetupSettingBool _showIgnoredItems =
-        new OVRProjectSetupUserSettingBool("ShowIgnoredItems", false);
+    private readonly CustomBool _showVerifiedItems =
+        new UserBool()
+        {
+            Owner = OVRProjectSetup.ToolDescriptor,
+            Uid = "ShowVerifiedItems",
+            Default = false,
+            SendTelemetry = false
+        };
+
+    private readonly CustomBool _showIgnoredItems =
+        new UserBool()
+        {
+            Owner = OVRProjectSetup.ToolDescriptor,
+            Uid = "ShowIgnoredItems",
+            Default = false,
+            SendTelemetry = false
+        };
+
+    private readonly CustomBool _showManuallyFixedItems =
+        new UserBool()
+        {
+            Owner = OVRProjectSetup.ToolDescriptor,
+            Uid = "ShowManuallyFixedItems",
+            Default = false,
+            SendTelemetry = false
+        };
 
     private static readonly GUIContent Title = new GUIContent(OVRProjectSetupUtils.ProjectSetupToolPublicName);
 
@@ -188,12 +247,8 @@ internal class OVRProjectSetupDrawer
     private static readonly GUIContent Filter =
         new GUIContent("Filter by Group :", "Filters the task to the selected group.");
 
-    private static readonly GUIContent FixButtonContent = new GUIContent("Fix", "Fix with recommended settings");
-
     private static readonly GUIContent FixAllButtonContent =
         new GUIContent("Fix All", "Fix all the issues from this category");
-
-    private static readonly GUIContent ApplyButtonContent = new GUIContent("Apply", "Apply the recommended settings");
 
     private static readonly GUIContent ApplyAllButtonContent =
         new GUIContent("Apply All", "Apply the recommended settings for all the items in this category");
@@ -207,6 +262,9 @@ internal class OVRProjectSetupDrawer
     private const string OutstandingItems = "Outstanding Issues";
     private const string RecommendedItems = "Recommended Items";
     private const string VerifiedItems = "Verified Items";
+
+    private const string ManuallyFixableItems = "Manually Fixable Items";
+    private const string ManuallyFixedItems = "Manually Fixed Items";
     private const string IgnoredItems = "Ignored Items";
     private const string OutFolderTitle = "Select output folder";
     private const string ErrorTitle = "Error";
@@ -261,7 +319,7 @@ internal class OVRProjectSetupDrawer
         return newValue;
     }
 
-    private bool FoldoutWithAdditionalAction(OVRProjectSetupSettingBool key, string label, Rect rect,
+    private bool FoldoutWithAdditionalAction(CustomBool key, string label, Rect rect,
         Action inlineAdditionalAction)
     {
         var previousLabelWidth = EditorGUIUtility.labelWidth;
@@ -278,33 +336,19 @@ internal class OVRProjectSetupDrawer
         return foldout;
     }
 
-    private bool Foldout(OVRProjectSetupSettingBool key, string label)
+    private bool Foldout(CustomBool key, string label)
     {
         var currentValue = key.Value;
         var newValue = EditorGUILayout.Foldout(currentValue, label, true, Styles.GUIStyles.Foldout);
         if (newValue != currentValue)
         {
-            key.Value = newValue;
+            key.SetValue(newValue);
         }
 
         return newValue;
     }
 
-    private (TextureContent, Color) GetTaskIcon(OVRConfigurationTask task, BuildTargetGroup buildTargetGroup)
-    {
-        return task.IsDone(buildTargetGroup) ? (Styles.Contents.TestPassedIcon, SuccessColor) : GetTaskIcon(task.Level.GetValue(buildTargetGroup));
-    }
 
-    private (TextureContent, Color) GetTaskIcon(OVRProjectSetup.TaskLevel? taskLevel)
-    {
-        return taskLevel switch
-        {
-            OVRProjectSetup.TaskLevel.Required => (Styles.Contents.ErrorIcon, ErrorColor),
-            OVRProjectSetup.TaskLevel.Recommended => (Styles.Contents.WarningIcon, WarningColor),
-            OVRProjectSetup.TaskLevel.Optional => (Styles.Contents.InfoIcon, InfoColor),
-            _ => (Styles.Contents.TestPassedIcon, SuccessColor)
-        };
-    }
 
     private string GenerateReport(BuildTargetGroup buildTargetGroup, string outputPath)
     {
@@ -334,48 +378,21 @@ internal class OVRProjectSetupDrawer
         _lastSummary = updater?.Summary;
     }
 
-    internal static void ShowSettingsMenu()
+    internal static void BuildSettingsMenu(GenericMenu menu)
     {
-        var menu = new GenericMenu();
-        OVRProjectSetup.Enabled.AppendToMenu(menu);
-        OVRProjectSetupUpdater.Enabled.AppendToMenu(menu);
-        OVRProjectSetup.RequiredThrowErrors.AppendToMenu(menu);
-        OVRProjectSetup.AllowLogs.AppendToMenu(menu);
-        OVRProjectSetup.ShowStatusIcon.AppendToMenu(menu);
-        OVRProjectSetup.ProduceReportOnBuild.AppendToMenu(menu);
-        menu.ShowAsContext();
-    }
-
-    private void ShowItemMenu(BuildTargetGroup buildTargetGroup, OVRConfigurationTask task)
-    {
-        var menu = new GenericMenu();
-        var hasDocumentation = !string.IsNullOrEmpty(task.URL.GetValue(buildTargetGroup));
-        if (hasDocumentation)
-        {
-            menu.AddItem(new GUIContent("Documentation"), false, OnDocumentation,
-                new object[] { buildTargetGroup, task });
-        }
-
-        var hasSourceCode = task.SourceCode.Valid;
-        if (hasSourceCode)
-        {
-            menu.AddItem(new GUIContent("Go to Source Code"), false, OnGoToSourceCode,
-                new object[] { buildTargetGroup, task });
-        }
-
-        menu.AddItem(new GUIContent("Ignore"), task.IsIgnored(buildTargetGroup), OnIgnore,
-            new object[] { buildTargetGroup, task });
-        menu.ShowAsContext();
+        const Origins origin = Origins.HeaderIcons;
+        var originData = OVRProjectSetup.ToolDescriptor;
+        OVRProjectSetup.Enabled.DrawForMenu(menu, origin, originData);
+        OVRProjectSetupUpdater.Enabled.DrawForMenu(menu, origin, originData);
+        OVRProjectSetup.EnableNotifications.DrawForMenu(menu, origin, originData);
+        OVRProjectSetup.RequiredThrowErrors.DrawForMenu(menu, origin, originData);
+        OVRProjectSetup.AllowLogs.DrawForMenu(menu, origin, originData);
+        OVRProjectSetup.ProduceReportOnBuild.DrawForMenu(menu, origin, originData);
     }
 
     internal void OnGUI()
     {
-        EditorGUILayout.BeginHorizontal(GUIStyles.DialogBox);
-        EditorGUILayout.LabelField(DialogIcon, GUIStyles.DialogIconStyle, GUILayout.Width(GUIStyles.DialogIconStyle.fixedWidth));
-        EditorGUILayout.BeginVertical();
-        EditorGUILayout.LabelField(Description, GUIStyles.DialogTextStyle);
-        EditorGUILayout.EndVertical();
-        EditorGUILayout.EndHorizontal();
+        OVRProjectSetup.ToolDescriptor.DrawDescriptionHeader(Description.text, Origins.Self);
 
         EditorGUILayout.Space();
 
@@ -388,7 +405,7 @@ internal class OVRProjectSetupDrawer
                 GUILayout.Label(SummaryLabel, Styles.GUIStyles.NormalStyle);
                 if (enabled)
                 {
-                    var (icon, color) = GetTaskIcon(_lastSummary?.HighestFixLevel);
+                    var (icon, color) = OVRConfigurationTask.GetTaskIcon(_lastSummary?.HighestFixLevel);
                     using (new Utils.ColorScope(Utils.ColorScope.Scope.Content, color))
                     {
                         GUILayout.Label(icon, Styles.GUIStyles.InlinedIconStyle);
@@ -447,41 +464,55 @@ internal class OVRProjectSetupDrawer
             _scrollViewPos = EditorGUILayout.BeginScrollView(_scrollViewPos, Styles.GUIStyles.IssuesBackground,
                 GUILayout.ExpandHeight(true));
 
+            bool IsRequired(OVRConfigurationTask task) =>
+                task.Level.GetValue(buildTargetGroup) == OVRProjectSetup.TaskLevel.Required;
+
+            bool IsOutstanding(OVRConfigurationTask task) =>
+                !task.IsDone(buildTargetGroup) && !task.IsIgnored(buildTargetGroup);
+
+            bool IsManuallyFixable(OVRConfigurationTask task) =>
+                task.Tags.HasFlag(OVRProjectSetup.TaskTags.ManuallyFixable);
+
             DrawCategory(_showOutstandingItems, tasks => tasks
                     .Where(task =>
-                        (_selectedTaskGroup == OVRProjectSetup.TaskGroup.All || task.Group == _selectedTaskGroup)
-                        && !task.IsDone(buildTargetGroup)
-                        && !task.IsIgnored(buildTargetGroup)
-                        && (task.Level.GetValue(buildTargetGroup) == OVRProjectSetup.TaskLevel.Required))
+                        IsOutstanding(task)
+                        && !IsManuallyFixable(task)
+                        && IsRequired(task))
                     .OrderByDescending(task => task.FixAction == null)
                     .ToList(),
                 buildTargetGroup, OutstandingItems, true);
 
             DrawCategory(_showRecommendedItems, tasks => tasks
                     .Where(task =>
-                        (_selectedTaskGroup == OVRProjectSetup.TaskGroup.All || task.Group == _selectedTaskGroup)
-                        && !task.IsDone(buildTargetGroup)
-                        && !task.IsIgnored(buildTargetGroup)
-                        && (task.Level.GetValue(buildTargetGroup) != OVRProjectSetup.TaskLevel.Required))
+                        IsOutstanding(task)
+                        && !IsManuallyFixable(task)
+                        && !IsRequired(task))
                     .OrderByDescending(task => task.Level.GetValue(buildTargetGroup))
                     .ThenBy(task => task.FixAction == null)
                     .ToList(),
                 buildTargetGroup, RecommendedItems, true);
 
+            DrawCategory(_showManuallyFixableOutstandingItems, tasks => tasks
+                    .Where(task => IsOutstanding(task) && IsManuallyFixable(task))
+                    .OrderByDescending(task => task.FixAction == null)
+                    .ToList(),
+                buildTargetGroup, ManuallyFixableItems, false);
+
             DrawCategory(_showVerifiedItems, tasks => tasks
-                    .Where(task =>
-                        (_selectedTaskGroup == OVRProjectSetup.TaskGroup.All || task.Group == _selectedTaskGroup)
-                        && task.IsDone(buildTargetGroup)
-                        && !task.IsIgnored(buildTargetGroup))
+                    .Where(task => task.IsDone(buildTargetGroup) && !task.IsIgnored(buildTargetGroup))
                     .OrderByDescending(task => task.FixAction == null)
                     .ThenBy(task => task.Level.GetValue(buildTargetGroup))
                     .ToList(),
                 buildTargetGroup, VerifiedItems, false);
 
+            DrawCategory(_showManuallyFixedItems, tasks => tasks
+                    .Where(task => task.IsMarkedAsFixed(buildTargetGroup))
+                    .OrderByDescending(task => task.Level.GetValue(buildTargetGroup))
+                    .ToList(),
+                buildTargetGroup, ManuallyFixedItems, false);
+
             DrawCategory(_showIgnoredItems, tasks => tasks
-                    .Where(task =>
-                        (_selectedTaskGroup == OVRProjectSetup.TaskGroup.All || task.Group == _selectedTaskGroup)
-                        && task.IsIgnored(buildTargetGroup))
+                    .Where(task => task.IsIgnored(buildTargetGroup))
                     .OrderByDescending(task => task.Level.GetValue(buildTargetGroup))
                     .ThenBy(task => task.FixAction != null)
                     .ToList(),
@@ -491,10 +522,11 @@ internal class OVRProjectSetupDrawer
         }
     }
 
-    private void DrawCategory(OVRProjectSetupSettingBool key, Func<IEnumerable<OVRConfigurationTask>,
+    private void DrawCategory(CustomBool key, Func<IEnumerable<OVRConfigurationTask>,
         List<OVRConfigurationTask>> filter, BuildTargetGroup buildTargetGroup, string title, bool fixAllButton)
     {
-        var tasks = filter(OVRProjectSetup.GetTasks(buildTargetGroup, false));
+        var tasks = filter(OVRProjectSetup.GetTasks(buildTargetGroup).Where(
+            task => _selectedTaskGroup == OVRProjectSetup.TaskGroup.All || task.Group == _selectedTaskGroup));
 
         if (key == null || tasks == null || tasks.Count == 0)
         {
@@ -550,65 +582,8 @@ internal class OVRProjectSetupDrawer
     {
         foreach (var task in tasks)
         {
-            DrawIssue(task, buildTargetGroup);
+            task.Draw(buildTargetGroup, AfterFixApply);
         }
-    }
-
-    private void DrawIssue(OVRConfigurationTask task, BuildTargetGroup buildTargetGroup)
-    {
-        var ignored = task.IsIgnored(buildTargetGroup);
-        var cannotBeFixed = task.IsDone(buildTargetGroup) ||
-                            OVRProjectSetup.ProcessorQueue.BusyWith(OVRConfigurationTaskProcessor.ProcessorType.Fixer);
-        var disabled = cannotBeFixed || ignored;
-
-        // Note : We're not using scopes, because in this very case, we've got a cross of scopes
-        EditorGUI.BeginDisabledGroup(disabled);
-        var clickArea = EditorGUILayout.BeginHorizontal(Styles.GUIStyles.ListLabel);
-
-        // Icon
-        var (icon, color) = GetTaskIcon(task, buildTargetGroup);
-        using (new Utils.ColorScope(Utils.ColorScope.Scope.Content, color))
-        {
-            GUILayout.Label(icon, Styles.GUIStyles.IconStyle);
-        }
-
-        // Message
-        GUILayout.Label(new GUIContent(task.Message.GetValue(buildTargetGroup)), Styles.GUIStyles.Wrap);
-
-        EditorGUI.EndDisabledGroup();
-
-        if (task.FixAction != null)
-        {
-            EditorGUI.BeginDisabledGroup(cannotBeFixed);
-            var content = task.Level.GetValue(buildTargetGroup) == OVRProjectSetup.TaskLevel.Required
-                ? FixButtonContent
-                : ApplyButtonContent;
-
-            var fixMessage = task.FixMessage.GetValue(buildTargetGroup);
-            var tooltip = fixMessage != null ? $"{content.tooltip} :\n{fixMessage}" : content.tooltip;
-            content = new GUIContent(content.text, tooltip);
-            if (GUILayout.Button(content, Styles.GUIStyles.FixButton))
-            {
-                OVRProjectSetupSettingsProvider.SetNewInteraction(OVRProjectSetupSettingsProvider.Interaction.Fixed);
-
-                OVRProjectSetup.FixTask(buildTargetGroup, task, blocking: false, onCompleted: AfterFixApply);
-            }
-
-            EditorGUI.EndDisabledGroup();
-        }
-
-        var current = Event.current;
-        if (GUILayout.Button("", EditorStyles.foldoutHeaderIcon, GUILayout.Width(16.0f))
-            || (clickArea.Contains(current.mousePosition) && current.type == EventType.ContextClick))
-        {
-            ShowItemMenu(buildTargetGroup, task);
-            if (current.type == EventType.ContextClick)
-            {
-                current.Use();
-            }
-        }
-
-        EditorGUILayout.EndHorizontal();
     }
 
     private void DrawMoreActionsMenuList(BuildTargetGroup buildTargetGroup)
@@ -625,48 +600,6 @@ internal class OVRProjectSetupDrawer
                 current.Use();
             }
         }
-    }
-
-    private void ReadContextMenuArguments(
-        object arg,
-        out BuildTargetGroup buildTargetGroup,
-        out OVRConfigurationTask task)
-    {
-        var args = arg as object[];
-        buildTargetGroup = args != null ? (BuildTargetGroup)args[0] : BuildTargetGroup.Unknown;
-        task = args?[1] as OVRConfigurationTask;
-    }
-
-    private void OnIgnore(object args)
-    {
-        ReadContextMenuArguments(args, out var buildTargetGroup, out var task);
-
-        var ignore = !task.IsIgnored(buildTargetGroup);
-        if (ignore)
-        {
-            OVRProjectSetupSettingsProvider.SetNewInteraction(OVRProjectSetupSettingsProvider.Interaction.Ignored);
-        }
-
-        task?.SetIgnored(buildTargetGroup, ignore);
-    }
-
-    private void OnDocumentation(object args)
-    {
-        OVRProjectSetupSettingsProvider.SetNewInteraction(OVRProjectSetupSettingsProvider.Interaction
-            .WentToDocumentation);
-
-        ReadContextMenuArguments(args, out var buildTargetGroup, out var task);
-        var url = task?.URL.GetValue(buildTargetGroup);
-
-        Application.OpenURL(url);
-    }
-
-    private void OnGoToSourceCode(object args)
-    {
-        OVRProjectSetupSettingsProvider.SetNewInteraction(OVRProjectSetupSettingsProvider.Interaction.WentToSource);
-
-        ReadContextMenuArguments(args, out var buildTargetGroup, out var task);
-        task?.SourceCode.Open();
     }
 
     private void OnGenerateReport(object arg)

@@ -20,6 +20,7 @@
 
 using System;
 using System.Collections;
+using Meta.XR.Util;
 using UnityEngine;
 using UnityEngine.Android;
 
@@ -27,9 +28,15 @@ using UnityEngine.Android;
 /// Utility for loading a scene model. Derive from this class to customize the scene loading behavior and respond to
 /// events.
 /// </summary>
+/// <remarks>
+/// This class and subclasses typically call <see cref="OVRSceneManager.LoadSceneModel"/> as part of its operation.
+///
+///  "OVRSceneModelLoader and associated classes are deprecated (v65), please use [MR Utility Kit](https://developer.oculus.com/documentation/unity/unity-mr-utility-kit-overview)" instead.
+/// </remarks>
 [HelpURL("https://developer.oculus.com/documentation/unity/unity-scene-use-scene-anchors/#what-does-ovrscenemanager-do")]
 [RequireComponent(typeof(OVRSceneManager))]
 [Obsolete(OVRSceneManager.DeprecationMessage)]
+[Feature(Feature.Scene)]
 public class OVRSceneModelLoader : MonoBehaviour
 {
     private const float RetryingReminderDelay = 10;
@@ -41,6 +48,10 @@ public class OVRSceneModelLoader : MonoBehaviour
 
     private bool _sceneCaptureRequested;
 
+    /// <summary>
+    /// Override of the Unity MonoBehaviour Start() method. Start() is called on the frame when a script is enabled, just before
+    /// any of the Update() methods are called for the first time.
+    /// </summary>
     protected virtual void Start()
     {
         OVRTelemetry.SendEvent(OVRTelemetryConstants.Scene.MarkerId.UseDefaultSceneModelLoader);
@@ -110,7 +121,6 @@ public class OVRSceneModelLoader : MonoBehaviour
             var callbacks = new PermissionCallbacks();
             callbacks.PermissionGranted += _ => OVRTask.SetResult(taskId, true);
             callbacks.PermissionDenied += _ => OVRTask.SetResult(taskId, false);
-            callbacks.PermissionDeniedAndDontAskAgain += _ => OVRTask.SetResult(taskId, false);
 
             // Create a task and request permission
             var task = OVRTask.Create<bool>(taskId);
@@ -157,7 +167,7 @@ public class OVRSceneModelLoader : MonoBehaviour
 
         if (!SceneManager.LoadSceneModel())
         {
-#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || (UNITY_ANDROID && !UNITY_EDITOR)
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || (UNITY_ANDROID && !UNITY_EDITOR)
             if (!OVRManager.isHmdPresent)
             {
                 OVRSceneManager.Development.LogWarning(nameof(OVRSceneModelLoader),
@@ -187,7 +197,7 @@ public class OVRSceneModelLoader : MonoBehaviour
     /// </summary>
     protected virtual void OnNoSceneModelToLoad()
     {
-#if UNITY_EDITOR_WIN
+#if UNITY_EDITOR_WIN || UNITY_EDITOR_OSX
         UnityEditor.EditorUtility.DisplayDialog("Scene Capture does not work over Link",
             "There is no scene model available, and scene capture cannot be invoked over Link. " +
             "Please capture a scene with the HMD in standalone mode, then access the scene model over Link. " +

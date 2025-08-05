@@ -21,6 +21,7 @@
 using System;
 using System.Collections.Generic;
 using Unity.Collections;
+using UnityEngine;
 using static OVRPlugin;
 
 partial struct OVRAnchor
@@ -37,9 +38,9 @@ partial struct OVRAnchor
     /// \deprecated This method is obsolete. Use
     /// <see cref="FetchAnchorsAsync(List{OVRAnchor},FetchOptions,Action{List{OVRAnchor}, int})"/> instead.
     ///
-    /// Dispose of the returned <see cref="OVRTask{T}"/> if you don't use the results
+    /// Dispose of the returned <see cref="OVRTask"/>&lt;bool&gt; if you don't use the results
     /// </remarks>
-    /// <returns>An <see cref="OVRTask{T}"/> that will eventually let you test if the fetch was successful or not.
+    /// <returns>Returns an <see cref="OVRTask"/>&lt;bool&gt; that will eventually let you test if the fetch was successful or not.
     /// If the result is true, then the <see cref="anchors"/> parameter has been populated with the requested anchors.</returns>
     /// <exception cref="System.ArgumentNullException">Thrown if <paramref name="anchors"/> is `null`.</exception>
     [Obsolete("Use the overload of FetchAnchorsAsync that accepts a FetchOptions parameter")]
@@ -67,9 +68,9 @@ partial struct OVRAnchor
     /// \deprecated This method is obsolete. Use
     /// <see cref="FetchAnchorsAsync(List{OVRAnchor},FetchOptions,Action{List{OVRAnchor}, int})"/> instead.
     ///
-    /// Dispose of the returned <see cref="OVRTask{T}"/> if you don't use the results
+    /// Dispose of the returned <see cref="OVRTask"/>&lt;bool&gt; if you don't use the results
     /// </remarks>
-    /// <returns>An <see cref="OVRTask{T}"/> that will eventually let you test if the fetch was successful or not.
+    /// <returns>Returns an <see cref="OVRTask"/>&lt;bool&gt; that will eventually let you test if the fetch was successful or not.
     /// If the result is true, then the <see cref="anchors"/> parameter has been populated with the requested anchors.</returns>
     /// <exception cref="System.ArgumentNullException">Thrown if <paramref name="uuids"/> is `null`.</exception>
     /// <exception cref="System.ArgumentNullException">Thrown if <paramref name="anchors"/> is `null`.</exception>
@@ -87,63 +88,19 @@ partial struct OVRAnchor
             throw new ArgumentNullException(nameof(anchors));
         }
 
-        async OVRTask<bool> Execute(IEnumerable<Guid> uuids, IList<OVRAnchor> anchors,
-            OVRSpace.StorageLocation location, double timeout)
-            => (await FetchAnchors(anchors, GetQueryInfo(uuids, location, timeout))).IsSuccess();
-
-        return Execute(uuids, anchors, location, timeout);
-    }
-
-    internal static OVRTask<Result> FetchAnchors(IList<OVRAnchor> anchors, OVRPlugin.SpaceQueryInfo queryInfo)
-    {
-        if (anchors == null)
+        return execute();
+        async OVRTask<bool> execute()
         {
-            throw new ArgumentNullException(nameof(anchors));
+            var query = OVRSpaceQuery.ForAnchorsUnchecked(uuids.ToNonAlloc());
+            query.Location = location.ToSpaceStorageLocation();
+            query.Timeout = timeout;
+            return (await FetchAnchors(anchors, query)).IsSuccess();
         }
-
-        anchors.Clear();
-
-        var telemetryMarker = OVRTelemetry
-            .Start((int)Telemetry.MarkerId.QuerySpaces)
-            .AddAnnotation(Telemetry.Annotation.Timeout, (double)queryInfo.Timeout)
-            .AddAnnotation(Telemetry.Annotation.MaxResults, (long)queryInfo.MaxQuerySpaces)
-            .AddAnnotation(Telemetry.Annotation.StorageLocation, (long)queryInfo.Location);
-
-        if (queryInfo is { FilterType: SpaceQueryFilterType.Components, ComponentsInfo: { Components: { Length: > 0 } } })
-        {
-            unsafe
-            {
-                var componentTypes = stackalloc long[queryInfo.ComponentsInfo.NumComponents];
-                for (var i = 0; i < queryInfo.ComponentsInfo.NumComponents; i++)
-                {
-                    componentTypes[i] = (long)queryInfo.ComponentsInfo.Components[i];
-                }
-                telemetryMarker.AddAnnotation(Telemetry.Annotation.ComponentTypes, componentTypes,
-                    queryInfo.ComponentsInfo.NumComponents);
-            }
-        }
-        else if (queryInfo is { FilterType: SpaceQueryFilterType.Ids })
-        {
-            telemetryMarker.AddAnnotation(Telemetry.Annotation.UuidCount, (long)queryInfo.IdInfo.NumIds);
-        }
-
-        var result = QuerySpacesWithResult(queryInfo, out var requestId);
-        Telemetry.SetSyncResult(telemetryMarker, requestId, result);
-
-        if (!result.IsSuccess())
-        {
-            return OVRTask.FromResult(result);
-        }
-
-        var task = OVRTask.FromRequest<Result>(requestId);
-        task.SetInternalData(anchors);
-        return task;
     }
 
     internal static void OnSpaceQueryComplete(OVRDeserialize.SpaceQueryCompleteData data)
     {
         OVRTelemetryMarker? telemetryMarker = null;
-        var task = OVRTask.GetExisting<Result>(data.RequestId);
         Result? taskResult = null;
         try
         {
@@ -151,7 +108,7 @@ partial struct OVRAnchor
                 Telemetry.SetAsyncResult(Telemetry.MarkerId.QuerySpaces, data.RequestId, (long)data.Result);
 
             var requestId = data.RequestId;
-            if (!task.IsPending)
+            if (!OVRTask.TryGetPendingTask<Result>(data.RequestId, out var task))
             {
                 return;
             }
@@ -192,7 +149,7 @@ partial struct OVRAnchor
             telemetryMarker?.Send();
             if (taskResult.HasValue)
             {
-                task.SetResult(taskResult.Value);
+                OVRTask.SetResult(data.RequestId, taskResult.Value);
             }
         }
     }
@@ -201,31 +158,13 @@ partial struct OVRAnchor
     internal static async OVRTask<bool> FetchAnchorsAsync(SpaceComponentType type, IList<OVRAnchor> anchors,
         OVRSpace.StorageLocation location = OVRSpace.StorageLocation.Local,
         int maxResults = OVRSpaceQuery.Options.MaxUuidCount, double timeout = 0.0)
-        => (await FetchAnchors(anchors, GetQueryInfo(type, location, maxResults, timeout))).IsSuccess();
-
-    [Obsolete]
-    internal static SpaceQueryInfo GetQueryInfo(SpaceComponentType type,
-        OVRSpace.StorageLocation location, int maxResults, double timeout) => new OVRSpaceQuery.Options
-        {
-            QueryType = SpaceQueryType.Action,
-            ActionType = SpaceQueryActionType.Load,
-            ComponentFilter = type,
-            Location = location,
-            Timeout = timeout,
-            MaxResults = maxResults,
-        }.ToQueryInfo();
-
-    [Obsolete]
-    internal static SpaceQueryInfo GetQueryInfo(IEnumerable<Guid> uuids,
-        OVRSpace.StorageLocation location, double timeout) => new OVRSpaceQuery.Options
-        {
-            QueryType = SpaceQueryType.Action,
-            ActionType = SpaceQueryActionType.Load,
-            UuidFilter = uuids,
-            Location = location,
-            Timeout = timeout,
-            MaxResults = OVRSpaceQuery.Options.MaxUuidCount,
-        }.ToQueryInfo();
+    {
+        var query = OVRSpaceQuery.ForComponentUnchecked(type);
+        query.Location = location.ToSpaceStorageLocation();
+        query.MaxQuerySpaces = maxResults;
+        query.Timeout = timeout;
+        return (await FetchAnchors(anchors, query)).IsSuccess();
+    }
 
     [Obsolete]
     internal static unsafe Result SaveSpaceList(ulong* spaces, uint numSpaces, SpaceStorageLocation location,

@@ -20,6 +20,8 @@
 
 using UnityEngine;
 using UnityEditor;
+using System.IO;
+using UnityEditor.SceneManagement;
 
 [CustomEditor(typeof(OVRManager))]
 public class OVRManagerEditor : Editor
@@ -30,7 +32,7 @@ public class OVRManagerEditor : Editor
     private SerializedProperty _requestScenePermissionOnStartup;
     private SerializedProperty _requestRecordAudioPermissionOnStartup;
     private bool _expandPermissionsRequest;
-#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || UNITY_ANDROID
     private bool _showFaceTrackingDataSources = false;
 #endif
 
@@ -46,13 +48,31 @@ public class OVRManagerEditor : Editor
             serializedObject.FindProperty(nameof(OVRManager.requestScenePermissionOnStartup));
         _requestRecordAudioPermissionOnStartup =
             serializedObject.FindProperty(nameof(OVRManager.requestRecordAudioPermissionOnStartup));
+
+        OVRManager manager = target as OVRManager;
+        manager?.UpdateDynamicResolutionVersion();
+
+        OVRRuntimeSettings runtimeSettings = OVRRuntimeSettings.GetRuntimeSettings();
+        if (!runtimeSettings.QuestVisibilityMeshOverriden)
+        {
+            string occlusionMeshShaderPath = "Packages/com.unity.render-pipelines.universal/Shaders/XR/XROcclusionMesh.shader";
+            if (File.Exists(occlusionMeshShaderPath))
+            {
+                string shaderText = File.ReadAllText(occlusionMeshShaderPath);
+                if (shaderText.Contains("USE_XR_OCCLUSION_MESH_COMBINED_MULTIVIEW"))
+                {
+                    runtimeSettings.VisibilityMesh = true;
+                    OVRRuntimeSettings.CommitRuntimeSettings(runtimeSettings);
+                }
+            }
+        }
     }
 
     public override void OnInspectorGUI()
     {
         serializedObject.ApplyModifiedProperties();
         OVRRuntimeSettings runtimeSettings = OVRRuntimeSettings.GetRuntimeSettings();
-        OVRProjectConfig projectConfig = OVRProjectConfig.GetProjectConfig();
+        OVRProjectConfig projectConfig = OVRProjectConfig.CachedProjectConfig;
 
 #if UNITY_ANDROID
         OVRProjectConfigEditor.DrawTargetDeviceInspector(projectConfig);
@@ -63,7 +83,7 @@ public class OVRManagerEditor : Editor
 
         bool modified = false;
 
-#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || UNITY_ANDROID
         OVRManager manager = (OVRManager)target;
 
         EditorGUILayout.Space();
@@ -75,9 +95,19 @@ public class OVRManagerEditor : Editor
             "https://developer.oculus.com/documentation/unity/unity-color-space/");
         manager.colorGamut = colorGamut;
 
+        bool visibilityMesh = runtimeSettings.VisibilityMesh;
+#if UNITY_ANDROID
+        OVREditorUtil.SetupBoolField(target, new GUIContent("Visibility Mesh", "Toggle Visibility Mesh for Quest. This feature is supported on OpenXR with URP 14.0.7 Meta Fork or URP 17.0.3."), ref visibilityMesh, ref modified);
+#endif
+
         if (modified)
         {
             runtimeSettings.colorSpace = colorGamut;
+            if (runtimeSettings.VisibilityMesh != visibilityMesh)
+            {
+                runtimeSettings.VisibilityMesh = visibilityMesh;
+                runtimeSettings.QuestVisibilityMeshOverriden = true;
+            }
             OVRRuntimeSettings.CommitRuntimeSettings(runtimeSettings);
         }
 #endif
@@ -145,7 +175,7 @@ public class OVRManagerEditor : Editor
         EditorGUILayout.EndFoldoutHeaderGroup();
 #endif
 
-#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || UNITY_ANDROID
         // Multimodal hands and controllers section
 #if UNITY_ANDROID
         bool launchSimultaneousHandsControllersOnStartup = manager.SimultaneousHandsAndControllersEnabled;
@@ -174,7 +204,7 @@ public class OVRManagerEditor : Editor
 #endif
 #endif
 
-#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || UNITY_ANDROID
         // Insight Passthrough section
 #if UNITY_ANDROID
         bool passthroughCapabilityEnabled =
@@ -187,7 +217,7 @@ public class OVRManagerEditor : Editor
             "Enables passthrough functionality for the scene. Can be toggled at runtime.");
 #endif
         EditorGUILayout.Space();
-        EditorGUILayout.LabelField("Insight Passthrough", EditorStyles.boldLabel);
+        EditorGUILayout.LabelField("Insight Passthrough & Guardian Boundary", EditorStyles.boldLabel);
         EditorGUI.indentLevel++; // PT section
 #if UNITY_ANDROID
         if (!passthroughCapabilityEnabled)
@@ -203,8 +233,55 @@ public class OVRManagerEditor : Editor
         EditorGUI.EndDisabledGroup();
 #endif
 
+        var boundaryCapabilityEnabled =
+            projectConfig.boundaryVisibilitySupport != OVRProjectConfig.FeatureSupport.None;
+
+        var canModifyBoundary = boundaryCapabilityEnabled && manager.isInsightPassthroughEnabled;
+        if (!canModifyBoundary)
+            manager.shouldBoundaryVisibilityBeSuppressed = false;
+
+        using (new EditorGUI.DisabledScope(!canModifyBoundary))
+        {
+            var content = new GUIContent("Should Boundary Visibility Be Suppressed",
+                "Request that the Guardian Boundary Visibility be suppressed. " +
+                "Can only be suppressed when Passthrough is enabled, and can " +
+                "therefore differ from the system boundary state. There can " +
+                "be a delay when setting this due to the delay in Passthrough startup. " +
+                "Boundary Visibility Capability must be enabled in the project settings.");
+            OVREditorUtil.SetupBoolField(target, content, ref manager.shouldBoundaryVisibilityBeSuppressed, ref modified);
+        }
+
+        // actual boundary state (readonly)
+        using (new EditorGUI.DisabledScope(true))
+        {
+            var isBoundaryVisibilitySuppressed = manager.isBoundaryVisibilitySuppressed;
+            OVREditorUtil.SetupBoolField(target, new GUIContent("Is Boundary Visibility Suppressed",
+                "The system state of the Guardian Boundary Visibility which may differ " +
+                "from the requested state."),
+                ref isBoundaryVisibilitySuppressed, ref modified);
+        }
         EditorGUI.indentLevel--; // PT section
 
+        // Common Hand Tracking section header
+        EditorGUILayout.Space();
+        EditorGUILayout.LabelField("Hand Tracking", EditorStyles.boldLabel);
+        EditorGUI.indentLevel++;
+
+        // Hand Tracking Settings
+        EditorGUI.BeginDisabledGroup(projectConfig.handTrackingSupport == OVRProjectConfig.HandTrackingSupport.ControllersOnly);
+        OVRHandSkeletonVersion handSkeletonVersion = runtimeSettings.HandSkeletonVersion;
+        OVREditorUtil.SetupEnumField(target, new GUIContent("Hand Skeleton Version",
+                "The version of the hand skeleton"), ref handSkeletonVersion, ref modified);
+
+        if (modified)
+        {
+            runtimeSettings.HandSkeletonVersion = handSkeletonVersion;
+            OVRRuntimeSettings.CommitRuntimeSettings(runtimeSettings);
+        }
+        EditorGUI.EndDisabledGroup();
+
+        // Common Hand Tracking section footer
+        EditorGUI.indentLevel--;
 
         // Common Movement Tracking section header
         EditorGUILayout.Space();
@@ -252,9 +329,17 @@ public class OVRManagerEditor : Editor
             EditorGUILayout.HelpBox("Please specify at least one face tracking data source. If you don't choose, all available data sources will be chosen.", MessageType.Warning, true);
         }
 
-        // Warn when simultaneous hands and controllers is enabled
+        // Warn about face tracking when simultaneous hands and controllers is enabled as an incompatibility exists
+        // for Quest 2 headsets
+        if (projectConfig.faceTrackingSupport != OVRProjectConfig.FeatureSupport.None && manager.SimultaneousHandsAndControllersEnabled == true) {
+            EditorGUILayout.HelpBox("For Quest 2, simultaneous hands and controllers are not supported together with face tracking. Please select only one of these features if shipping on Quest 2", MessageType.Warning, true);
+        }
+
+        // Also warn about Body API when simultaneous hands and controllers is enabled
         bool bodyEnabled =
+#pragma warning disable CS0618 // Type or member is obsolete
             (GameObject.FindObjectOfType<OVRBody>() != null || manager.wideMotionModeHandPosesEnabled == true);
+#pragma warning restore CS0618 // Type or member is obsolete
         if (bodyEnabled && manager.SimultaneousHandsAndControllersEnabled)
         {
             EditorGUILayout.HelpBox("Simultaneous hands and controllers are not supported together with Body API. Please select only one of these features", MessageType.Warning, true);
@@ -276,10 +361,18 @@ public class OVRManagerEditor : Editor
             EditorGUI.indentLevel--;
         }
 
+        bool enableFaceTrackingVisemesOutput = runtimeSettings.EnableFaceTrackingVisemesOutput;
+        OVREditorUtil.SetupBoolField(
+            target,
+            new GUIContent("Enable visemes", "Enabling visemes allows you to get face expressions in the form of Visemes in addition to blendshape weights. If it's not enabled, visemes will not be available."),
+            ref enableFaceTrackingVisemesOutput,
+            ref modified);
+
         if (modified)
         {
             runtimeSettings.RequestsVisualFaceTracking = visualFaceTracking;
             runtimeSettings.RequestsAudioFaceTracking = audioFaceTracking;
+            runtimeSettings.EnableFaceTrackingVisemesOutput = enableFaceTrackingVisemesOutput;
             OVRRuntimeSettings.CommitRuntimeSettings(runtimeSettings);
         }
         EditorGUI.EndDisabledGroup();
@@ -287,6 +380,19 @@ public class OVRManagerEditor : Editor
         // Common Movement Tracking section footer
         EditorGUI.indentLevel--;
 #endif
+
+        #region DynamicResolution
+        EditorGUILayout.Space();
+        EditorGUILayout.LabelField("Dynamic Resolution", EditorStyles.boldLabel);
+        bool enableDynamicResolution = manager.enableDynamicResolution;
+        OVREditorUtil.SetupBoolField(target, "Enable Dynamic Resolution", ref enableDynamicResolution, ref modified, "https://developers.meta.com/horizon/documentation/unity/dynamic-resolution-unity");
+        manager.enableDynamicResolution = enableDynamicResolution;
+        if (manager.enableDynamicResolution)
+        {
+            OVREditorUtil.SetupRangeSlider(target, new GUIContent("Quest 2/Pro Range", "Quest2/Pro resolution scaling factor range when dynamic resolution is enabled."), ref manager.quest2MinDynamicResolutionScale, ref manager.quest2MaxDynamicResolutionScale, 0.7f, 2.0f, ref modified);
+            OVREditorUtil.SetupRangeSlider(target, new GUIContent("Quest 3/3S Range", "Quest3/3S Resolution scaling factor range when dynamic resolution is enabled."), ref manager.quest3MinDynamicResolutionScale, ref manager.quest3MaxDynamicResolutionScale, 0.7f, 2.0f, ref modified);
+        }
+        #endregion
 
         #region PermissionRequests
 
@@ -345,8 +451,8 @@ public class OVRManagerEditor : Editor
 
         serializedObject.ApplyModifiedProperties();
 
-#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
-#if !OCULUS_XR_3_3_0_OR_NEWER || UNITY_2020
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || UNITY_ANDROID
+#if !USING_XR_SDK_OPENXR && (!OCULUS_XR_3_3_0_OR_NEWER || !UNITY_2021_1_OR_NEWER)
         if (manager.enableDynamicResolution && !PlayerSettings.GetUseDefaultGraphicsAPIs(BuildTarget.Android))
         {
             UnityEngine.Rendering.GraphicsDeviceType[] apis = PlayerSettings.GetGraphicsAPIs(BuildTarget.Android);

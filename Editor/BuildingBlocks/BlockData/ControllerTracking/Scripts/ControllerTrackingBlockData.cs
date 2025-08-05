@@ -18,7 +18,6 @@
  * limitations under the License.
  */
 
-using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
@@ -28,13 +27,45 @@ namespace Meta.XR.BuildingBlocks.Editor
 {
     public class ControllerTrackingBlockData : BlockData
     {
-        protected override List<GameObject> InstallRoutine(GameObject selectedGameObject)
-            => new List<GameObject>
-            {
-                InstantiateController(OVRInput.Hand.HandLeft),
-                InstantiateController(OVRInput.Hand.HandRight)
-            };
+        protected override bool IsBlockPresentInScene()
+        {
+            var blocksInScene =
+                FindObjectsByType<BuildingBlock>(FindObjectsSortMode.None)
+                    .Where(block => block.BlockId == Id)
+                    .Select(block => block.GetComponent<OVRControllerHelper>())
+                    .Where(controller => controller != null)
+                    .ToList();
 
+            return blocksInScene.Any(controller => controller.m_controller == OVRInput.Controller.LTouch)
+                   && blocksInScene.Any(controller => controller.m_controller == OVRInput.Controller.RTouch);
+        }
+
+        internal override IReadOnlyCollection<InstallationStepInfo> InstallationSteps => new List<InstallationStepInfo>
+        {
+            new(Prefab, "Detects whether an <b>OVRControllerHelper</b> component is present for the left hand. Otherwise, instantiates and sets up a {0} GameObject for the left hand."),
+            new(Prefab, "Detects whether an <b>OVRControllerHelper</b> component is present for the right hand. Otherwise, instantiates and sets up a {0} GameObject for the right hand.")
+        };
+
+        protected override List<GameObject> InstallRoutine(GameObject selectedGameObject)
+        {
+            var installedObjects = new List<GameObject>();
+
+            var leftController = InstantiateController(OVRInput.Hand.HandLeft);
+            var rightController = InstantiateController(OVRInput.Hand.HandRight);
+
+            if (leftController != null)
+            {
+                installedObjects.Add(leftController);
+            }
+
+            if (rightController != null)
+            {
+                installedObjects.Add(rightController);
+            }
+
+            return installedObjects;
+
+        }
         private GameObject InstantiateController(OVRInput.Hand handedness)
         {
             var controllerType = handedness == OVRInput.Hand.HandLeft
@@ -48,33 +79,44 @@ namespace Meta.XR.BuildingBlocks.Editor
                 : cameraRigBB.rightControllerAnchor;
 
             // Early out if we can find a pre-existing non block version. It will get blockified
-            if (TryGetPreexistingNonBlock(cameraRigBB.transform, controllerType, idealParent, out var nonBlockObject)) return nonBlockObject;
+            if (TryGetPreexistingController(cameraRigBB.transform, controllerType, idealParent, out var existingController))
+            {
+                return existingController.GetComponent<BuildingBlock>() ? null : existingController;
+            }
 
             var controller = Instantiate(Prefab, Vector3.zero, Quaternion.identity);
             controller.SetActive(true);
 
             var handednessName = handedness == OVRInput.Hand.HandLeft ? "Left" : "Right";
             controller.name = $"{Utils.BlockPublicTag} {BlockName} {handednessName}";
+            AssignControllerType(controller, controllerType);
             Undo.RegisterCreatedObjectUndo(controller, $"Create {BlockName} {handednessName}");
-            Undo.SetTransformParent(controller.transform, idealParent, true, "Parent to camera rig");
-            controller.GetComponent<OVRControllerHelper>().m_controller = controllerType;
+            Undo.SetTransformParent(controller.transform, idealParent, false, "Parent to camera rig");
+
+            EditorApplication.delayCall += () =>
+            {
+                AssignControllerType(controller, controllerType);
+            };
 
             return controller;
         }
 
-        private bool TryGetPreexistingNonBlock(Transform root, OVRInput.Controller controllerType, Transform idealParent, out GameObject nonBlockObject)
+        private static void AssignControllerType(GameObject controller, OVRInput.Controller controllerType)
         {
-            nonBlockObject = root.GetComponentsInChildren<OVRControllerHelper>()
-                .FirstOrDefault(controller => IsCorrectHandedness(controller, controllerType)
-                && HasCorrectParent(controller, idealParent))?.gameObject;
-            return nonBlockObject != null;
+            if (controller == null)
+            {
+                return;
+            }
+
+            controller.GetComponent<OVRControllerHelper>().m_controller = controllerType;
         }
 
-        private bool IsCorrectHandedness(OVRControllerHelper controller, OVRInput.Controller controllerType)
-            => controller.m_controller == controllerType;
-
-        private bool HasCorrectParent(OVRControllerHelper controller, Transform idealParent)
-            => controller.transform.parent == idealParent;
-
+        private static bool TryGetPreexistingController(Transform root, OVRInput.Controller controllerType, Transform idealParent, out GameObject existingController)
+        {
+            existingController = root.GetComponentsInChildren<OVRControllerHelper>()
+                .FirstOrDefault(controller => controller.m_controller == controllerType
+                && controller.transform.parent == idealParent)?.gameObject;
+            return existingController != null;
+        }
     }
 }

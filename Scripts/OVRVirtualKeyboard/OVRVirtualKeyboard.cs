@@ -29,6 +29,7 @@ using UnityEngine.UI;
 using Quaternion = UnityEngine.Quaternion;
 using Vector3 = UnityEngine.Vector3;
 using System.Linq;
+using Meta.XR.Util;
 using UnityEngine.Events;
 using UnityEngine.EventSystems;
 using UnityEngine.Serialization;
@@ -38,8 +39,13 @@ using UnityEngine.Serialization;
 /// </summary>
 [DisallowMultipleComponent]
 [HelpURL("https://developer.oculus.com/documentation/unity/VK-unity-IntegratePrefab/")]
+
+[Feature(Feature.VirtualKeyboard)]
 public class OVRVirtualKeyboard : MonoBehaviour
 {
+
+    private static readonly string _defaultShaderName = "Unlit/Color";
+    private static readonly string _defaultAlphaBlendShaderName = "Unlit/Transparent";
     /// <summary>
     /// The initial position of the keyboard, which determines the input style used to type. Far uses raycasting to type. Near uses direct touch to type. If set to Far or Near, the keyboard position is runtime controlled, so the Transform component will be locked.
     /// </summary>
@@ -395,8 +401,18 @@ public class OVRVirtualKeyboard : MonoBehaviour
 
             if (_keyboard.handDirectInteraction && _skeleton && _skeleton.IsDataValid)
             {
-                var indexTip = _skeleton.Bones.First(b => b.Id == OVRSkeleton.BoneId.Hand_IndexTip);
-                var interactorRoot = _skeleton.Bones.First(b => b.Id == OVRSkeleton.BoneId.Hand_WristRoot);
+                OVRSkeleton.BoneId indexTipJoint =
+                    _skeleton.GetSkeletonType() == OVRSkeleton.SkeletonType.XRHandLeft ||
+                    _skeleton.GetSkeletonType() == OVRSkeleton.SkeletonType.XRHandRight ?
+                    OVRSkeleton.BoneId.XRHand_IndexTip : OVRSkeleton.BoneId.Hand_IndexTip;
+
+                OVRSkeleton.BoneId wristRootJoint =
+                    _skeleton.GetSkeletonType() == OVRSkeleton.SkeletonType.XRHandLeft ||
+                    _skeleton.GetSkeletonType() == OVRSkeleton.SkeletonType.XRHandRight ?
+                    OVRSkeleton.BoneId.XRHand_Wrist : OVRSkeleton.BoneId.Hand_WristRoot;
+
+                var indexTip = _skeleton.Bones.First(b => b.Id == indexTipJoint);
+                var interactorRoot = _skeleton.Bones.First(b => b.Id == wristRootJoint);
                 _keyboard.SendVirtualKeyboardDirectInput(
                     indexTip.Transform.position,
                     _inputSource, _hand.GetFingerIsPinching(OVRHand.HandFinger.Index), interactorRoot.Transform);
@@ -674,12 +690,14 @@ public class OVRVirtualKeyboard : MonoBehaviour
     {
         if (keyboardModelShader == null)
         {
-            keyboardModelShader = Shader.Find("Unlit/Color");
+            Debug.LogWarning($"keyboardModelShader not specified; falling back to {_defaultShaderName}");
+            keyboardModelShader = Shader.Find(_defaultShaderName);
         }
 
         if (keyboardModelAlphaBlendShader == null)
         {
-            keyboardModelAlphaBlendShader = Shader.Find("Unlit/Transparent");
+            Debug.LogWarning($"keyboardModelAlphaBlendShader not specified; falling back to {_defaultAlphaBlendShaderName}");
+            keyboardModelAlphaBlendShader = Shader.Find(_defaultAlphaBlendShaderName);
         }
 
         if (singleton_ != null)
@@ -726,6 +744,10 @@ public class OVRVirtualKeyboard : MonoBehaviour
 
     void OnDestroy()
     {
+        if (!OVRPlugin.initialized)
+        {
+            return;
+        }
         CommitTextEvent.RemoveListener(OnCommitText);
         BackspaceEvent.RemoveListener(OnBackspace);
         EnterEvent.RemoveListener(OnEnter);
@@ -762,7 +784,17 @@ public class OVRVirtualKeyboard : MonoBehaviour
 
     void OnDisable()
     {
+        if (!OVRPlugin.initialized)
+        {
+            return;
+        }
         HideKeyboard();
+    }
+
+    private void Reset()
+    {
+        keyboardModelShader = Shader.Find(_defaultShaderName);
+        keyboardModelAlphaBlendShader = Shader.Find(_defaultAlphaBlendShaderName);
     }
 
 #if UNITY_EDITOR
@@ -1194,6 +1226,10 @@ public class OVRVirtualKeyboard : MonoBehaviour
 
     void Update()
     {
+        if (!OVRPlugin.initialized)
+        {
+            return;
+        }
         if (modelAvailable_)
         {
             UpdateInputs();
@@ -1523,7 +1559,7 @@ public class OVRVirtualKeyboard : MonoBehaviour
     [ContextMenu("Autofill Input Roots")]
     public void AutoPopulate()
     {
-        OVRCameraRig camRig = GameObject.FindObjectOfType<OVRCameraRig>();
+        OVRCameraRig camRig = FindAnyObjectByType<OVRCameraRig>();
         if (camRig == null)
         {
             Debug.LogWarning("Couldn't auto fill input transforms as we didn't have an OVRCameraRig.");

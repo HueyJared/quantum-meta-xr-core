@@ -26,11 +26,11 @@
 #define REQUIRES_XR_SDK
 #endif
 
-#if !(UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || (UNITY_ANDROID && !UNITY_EDITOR))
+#if !(UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || (UNITY_ANDROID && !UNITY_EDITOR))
 #define OVRPLUGIN_UNSUPPORTED_PLATFORM
 #endif
 
-#if !(UNITY_EDITOR_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_WIN || (UNITY_ANDROID && !UNITY_EDITOR))
+#if !(UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX || (UNITY_ANDROID && !UNITY_EDITOR))
 #define OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
 #endif
 
@@ -46,6 +46,10 @@ using UnityEngine;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 
+#if UNITY_OPENXR_PLUGIN_1_11_0_OR_NEWER
+using UnityEngine.XR.OpenXR.Features.Extensions.PerformanceSettings;
+#endif
+
 // Internal C# wrapper for OVRPlugin.
 
 public static partial class OVRPlugin
@@ -59,7 +63,7 @@ public static partial class OVRPlugin
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM && OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
     public static readonly System.Version wrapperVersion = _versionZero;
 #else
-    public static readonly System.Version wrapperVersion = OVRP_1_97_0.version;
+    public static readonly System.Version wrapperVersion = OVRP_1_109_0.version;
 #endif
 
 #if !(OVRPLUGIN_UNSUPPORTED_PLATFORM && OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM)
@@ -177,12 +181,24 @@ public static partial class OVRPlugin
         True
     }
 
+    public enum OptionalBool
+    {
+        False = 0,
+        True = 1,
+        Unknown = 2
+    }
+
+    [OVRResultStatus]
     public enum Result
     {
         /// Success
         Success = 0,
         Success_EventUnavailable = 1,
         Success_Pending = 2,
+
+        /// Colocation Session qualified success cases
+        Success_ColocationSessionAlreadyAdvertising = 3001,
+        Success_ColocationSessionAlreadyDiscovering = 3002,
 
         /// Failure
         Failure = -1000,
@@ -213,6 +229,12 @@ public static partial class OVRPlugin
         Failure_SpaceComponentStatusPending = -2007,
         Failure_SpaceComponentStatusAlreadySet = -2008,
 
+        /// XR_META_spatial_entity_group_sharing
+        Failure_SpaceGroupNotFound = -2009,
+
+        /// XR_META_colocation_discovery
+        Failure_ColocationSessionNetworkFailed = -3002,
+        Failure_ColocationSessionNoDiscoveryMethodAvailable = -3003,
 
         // XR_META_spatial_entity_persistence & XR_META_spatial_entity_discovery
         Failure_SpaceInsufficientResources = -9000,
@@ -222,6 +244,13 @@ public static partial class OVRPlugin
         Failure_SpaceRateLimited = -9004,
         Failure_SpaceTooDark = -9005,
         Failure_SpaceTooBright = -9006,
+
+        // XR_META_boundary_visibility
+        Warning_BoundaryVisibilitySuppressionNotAllowed = 9030,
+
+        // XR_EXT_future
+        Failure_FuturePending = -10000,
+        Failure_FutureInvalid = -10001,
 
     }
 
@@ -289,7 +318,6 @@ public static partial class OVRPlugin
         Count = 2
     }
 
-
     public enum Tracker
     {
         None = -1,
@@ -318,6 +346,15 @@ public static partial class OVRPlugin
         ControllerLeft = 12,
         ControllerRight = 13,
         Count,
+    }
+
+    public enum ActionTypes
+    {
+        Boolean = 1,
+        Float = 2,
+        Vector2 = 3,
+        Pose = 4,
+        Vibration = 100,
     }
 
     public enum Controller
@@ -356,7 +393,14 @@ public static partial class OVRPlugin
         FloorLevel = 1,
         Stage = 2,
         View = 4,
+        Stationary = 6,
         Count,
+    }
+
+    public enum SpaceFlags
+    {
+        None = 0,
+        AllowRecentering = 1,
     }
 
     public enum RecenterFlags
@@ -411,9 +455,15 @@ public static partial class OVRPlugin
         Oculus_Quest_2 = 9,
         Meta_Quest_Pro = 10,
         Meta_Quest_3 = 11,
-        Placeholder_12,
+        Meta_Quest_3S = 12,
         Placeholder_13,
         Placeholder_14,
+        Placeholder_15,
+        Placeholder_16,
+        Placeholder_17,
+        Placeholder_18,
+        Placeholder_19,
+        Placeholder_20,
 
         // PC headsets
         Rift_DK1 = 0x1000,
@@ -425,9 +475,15 @@ public static partial class OVRPlugin
         Oculus_Link_Quest_2,
         Meta_Link_Quest_Pro,
         Meta_Link_Quest_3,
-        PC_Placeholder_4105,
+        Meta_Link_Quest_3S,
         PC_Placeholder_4106,
-        PC_Placeholder_4107
+        PC_Placeholder_4107,
+        PC_Placeholder_4108,
+        PC_Placeholder_4109,
+        PC_Placeholder_4110,
+        PC_Placeholder_4111,
+        PC_Placeholder_4112,
+        PC_Placeholder_4113,
     }
 
     public enum OverlayShape
@@ -654,6 +710,8 @@ public static partial class OVRPlugin
         Hidden = unchecked((int)0x000000200),
 
         AutoFiltering = unchecked((int)0x00000400),
+
+        PremultipliedAlpha = unchecked((int)0x00100000),
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -815,7 +873,9 @@ public static partial class OVRPlugin
         public Vector2f RThumbstick;
         public Vector2f LTouchpad;
         public Vector2f RTouchpad;
+        [System.Obsolete("Deprecated. The controller battery percentage data is no longer supported in OpenXR", false)]
         public byte LBatteryPercentRemaining;
+        [System.Obsolete("Deprecated. The controller battery percentage data is no longer supported in OpenXR", false)]
         public byte RBatteryPercentRemaining;
         public byte LRecenterCount;
         public byte RRecenterCount;
@@ -844,8 +904,10 @@ public static partial class OVRPlugin
             RThumbstick = cs.RThumbstick;
             LTouchpad = cs.LTouchpad;
             RTouchpad = cs.RTouchpad;
+#pragma warning disable CS0618 // disable the deprecation warning message
             LBatteryPercentRemaining = cs.LBatteryPercentRemaining;
             RBatteryPercentRemaining = cs.RBatteryPercentRemaining;
+#pragma warning restore CS0618
             LRecenterCount = cs.LRecenterCount;
             RRecenterCount = cs.RRecenterCount;
             LThumbRestForce = cs.LThumbRestForce;
@@ -876,7 +938,9 @@ public static partial class OVRPlugin
         public Vector2f RThumbstick;
         public Vector2f LTouchpad;
         public Vector2f RTouchpad;
+        [System.Obsolete("Deprecated. The controller battery percentage data is no longer supported in OpenXR", false)]
         public byte LBatteryPercentRemaining;
+        [System.Obsolete("Deprecated. The controller battery percentage data is no longer supported in OpenXR", false)]
         public byte RBatteryPercentRemaining;
         public byte LRecenterCount;
         public byte RRecenterCount;
@@ -903,8 +967,10 @@ public static partial class OVRPlugin
             RThumbstick = cs.RThumbstick;
             LTouchpad = cs.LTouchpad;
             RTouchpad = cs.RTouchpad;
+#pragma warning disable CS0618 // disable the deprecation warning message
             LBatteryPercentRemaining = cs.LBatteryPercentRemaining;
             RBatteryPercentRemaining = cs.RBatteryPercentRemaining;
+#pragma warning restore CS0618
             LRecenterCount = cs.LRecenterCount;
             RRecenterCount = cs.RRecenterCount;
             LThumbRestForce = 0.0f;
@@ -933,7 +999,9 @@ public static partial class OVRPlugin
         public Vector2f RThumbstick;
         public Vector2f LTouchpad;
         public Vector2f RTouchpad;
+        [System.Obsolete("Deprecated. The controller battery percentage data is no longer supported in OpenXR", false)]
         public byte LBatteryPercentRemaining;
+        [System.Obsolete("Deprecated. The controller battery percentage data is no longer supported in OpenXR", false)]
         public byte RBatteryPercentRemaining;
         public byte LRecenterCount;
         public byte RRecenterCount;
@@ -980,8 +1048,10 @@ public static partial class OVRPlugin
             RThumbstick = cs.RThumbstick;
             LTouchpad = cs.LTouchpad;
             RTouchpad = cs.RTouchpad;
+#pragma warning disable CS0618 // disable the deprecation warning message
             LBatteryPercentRemaining = 0;
             RBatteryPercentRemaining = 0;
+#pragma warning restore CS0618
             LRecenterCount = 0;
             RRecenterCount = 0;
             Reserved_27 = 0;
@@ -1107,8 +1177,10 @@ public static partial class OVRPlugin
         public IntPtr SamplesConsumed;
     }
 
+
     public enum HapticsConstants
     {
+        ParametricHapticsUnspecifiedFrequency = 0,
         MaxSamples = 4000,
     }
 
@@ -1544,6 +1616,38 @@ public static partial class OVRPlugin
         Hand_PinkyTip = Hand_MaxSkinnable + 4,  // tip of the pinky
         Hand_End = Hand_MaxSkinnable + 5,
 
+        // Hand bone ids in OpenXR format.
+        // XRHands use HandState3 data and openXR format hand skeletons.
+        // Hand_ bone ids will be deprecated in an upcoming version.
+        XRHand_Start = 0,
+        XRHand_Palm = 0,
+        XRHand_Wrist = 1,
+        XRHand_ThumbMetacarpal = 2,
+        XRHand_ThumbProximal = 3,
+        XRHand_ThumbDistal = 4,
+        XRHand_ThumbTip = 5,
+        XRHand_IndexMetacarpal = 6,
+        XRHand_IndexProximal = 7,
+        XRHand_IndexIntermediate = 8,
+        XRHand_IndexDistal = 9,
+        XRHand_IndexTip = 10,
+        XRHand_MiddleMetacarpal = 11,
+        XRHand_MiddleProximal = 12,
+        XRHand_MiddleIntermediate = 13,
+        XRHand_MiddleDistal = 14,
+        XRHand_MiddleTip = 15,
+        XRHand_RingMetacarpal = 16,
+        XRHand_RingProximal = 17,
+        XRHand_RingIntermediate = 18,
+        XRHand_RingDistal = 19,
+        XRHand_RingTip = 20,
+        XRHand_LittleMetacarpal = 21,
+        XRHand_LittleProximal = 22,
+        XRHand_LittleIntermediate = 23,
+        XRHand_LittleDistal = 24,
+        XRHand_LittleTip = 25,
+        XRHand_Max = 26,
+        XRHand_End = 26,
 
         // body bones (upper body)
         Body_Start = 0,
@@ -1723,6 +1827,17 @@ public static partial class OVRPlugin
         Max = 5,
     }
 
+    public enum MicrogestureType
+    {
+        NoGesture = 0,
+        SwipeLeft = 1,
+        SwipeRight = 2,
+        SwipeForward = 3,
+        SwipeBackward = 4,
+        ThumbTap = 5,
+        Invalid = -1,
+    }
+
 
     [Flags]
     public enum HandFingerPinch
@@ -1740,6 +1855,7 @@ public static partial class OVRPlugin
         public HandStatus Status;
         public Posef RootPose;
         public Quatf[] BoneRotations;
+        public Vector3f[] BonePositions;
         public HandFingerPinch Pinches;
         public float[] PinchStrength;
         public Posef PointerPose;
@@ -1750,6 +1866,17 @@ public static partial class OVRPlugin
         public double SampleTimeStamp;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct HandTrackingState
+    {
+        public MicrogestureType Microgesture;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HandTrackingStateInternal
+    {
+        public MicrogestureType Microgesture;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct HandStateInternal
@@ -1798,6 +1925,54 @@ public static partial class OVRPlugin
         public double SampleTimeStamp;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HandState3Internal
+    {
+        public HandStatus Status;
+        public Posef RootPose;
+        public Posef BonePoses_0;
+        public Posef BonePoses_1;
+        public Posef BonePoses_2;
+        public Posef BonePoses_3;
+        public Posef BonePoses_4;
+        public Posef BonePoses_5;
+        public Posef BonePoses_6;
+        public Posef BonePoses_7;
+        public Posef BonePoses_8;
+        public Posef BonePoses_9;
+        public Posef BonePoses_10;
+        public Posef BonePoses_11;
+        public Posef BonePoses_12;
+        public Posef BonePoses_13;
+        public Posef BonePoses_14;
+        public Posef BonePoses_15;
+        public Posef BonePoses_16;
+        public Posef BonePoses_17;
+        public Posef BonePoses_18;
+        public Posef BonePoses_19;
+        public Posef BonePoses_20;
+        public Posef BonePoses_21;
+        public Posef BonePoses_22;
+        public Posef BonePoses_23;
+        public Posef BonePoses_24;
+        public Posef BonePoses_25;
+        public HandFingerPinch Pinches;
+        public float PinchStrength_0;
+        public float PinchStrength_1;
+        public float PinchStrength_2;
+        public float PinchStrength_3;
+        public float PinchStrength_4;
+        public Posef PointerPose;
+        public float HandScale;
+        public TrackingConfidence HandConfidence;
+        public TrackingConfidence FingerConfidences_0;
+        public TrackingConfidence FingerConfidences_1;
+        public TrackingConfidence FingerConfidences_2;
+        public TrackingConfidence FingerConfidences_3;
+        public TrackingConfidence FingerConfidences_4;
+        public double RequestedTimeStamp;
+        public double SampleTimeStamp;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     public struct BoneCapsule
@@ -1819,6 +1994,7 @@ public static partial class OVRPlugin
     public enum SkeletonConstants
     {
         MaxHandBones = BoneId.Hand_End,
+        MaxXRHandBones = BoneId.XRHand_Max,
         MaxBodyBones = BoneId.Body_End,
         MaxBones = BoneId.Max,
         MaxBoneCapsules = 19,
@@ -1831,6 +2007,8 @@ public static partial class OVRPlugin
         HandRight = 1,
         Body = 2,
         FullBody = 3,
+        XRHandLeft = 4,
+        XRHandRight = 5,
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -2075,6 +2253,8 @@ public static partial class OVRPlugin
         None = -1,
         HandLeft = 0,
         HandRight = 1,
+        XRHandLeft = SkeletonType.XRHandLeft,
+        XRHandRight = SkeletonType.XRHandRight,
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -2445,59 +2625,6 @@ public static partial class OVRPlugin
         public BodyTrackingFidelity2 Fidelity;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    public struct KeyboardState
-    {
-        public Bool IsActive;
-        public Bool OrientationValid;
-        public Bool PositionValid;
-        public Bool OrientationTracked;
-        public Bool PositionTracked;
-        public PoseStatef PoseState;
-        public Vector4f ContrastParameters;
-    }
-
-    public enum KeyboardDescriptionConstants
-    {
-        NameMaxLength = 128,
-    }
-
-    // Enum defining the type of the keyboard model, effect render parameters and passthrough configuration.
-    public enum TrackedKeyboardPresentationStyles
-    {
-        Unknown = 0,
-        Opaque = 1,
-        MR = 2,
-    }
-
-    // Enum defining the type of the keyboard returned
-    public enum TrackedKeyboardFlags
-    {
-        Exists = 1,
-        Local = 2,
-        Remote = 4,
-        Connected = 8,
-    }
-
-    // Enum defining the type of the keyboard requested
-    public enum TrackedKeyboardQueryFlags
-    {
-        Local = 2,
-        Remote = 4,
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct KeyboardDescription
-    {
-        [MarshalAs(UnmanagedType.ByValArray, SizeConst = (int)KeyboardDescriptionConstants.NameMaxLength)]
-        public byte[] Name;
-
-        public UInt64 TrackedKeyboardId;
-        public Vector3f Dimensions;
-        public TrackedKeyboardFlags KeyboardFlags;
-        public TrackedKeyboardPresentationStyles SupportedPresentationStyles;
-    }
-
 
     public struct FaceExpressionStatus
     {
@@ -2505,6 +2632,12 @@ public static partial class OVRPlugin
         public bool IsEyeFollowingBlendshapesValid;
     }
 
+    public struct FaceVisemesState
+    {
+        public bool IsValid;
+        public float[] Visemes;
+        public double Time;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     public struct FaceState
@@ -2681,6 +2814,27 @@ public static partial class OVRPlugin
         public double Time;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FaceVisemesStateInternal
+    {
+        public Bool IsValid;
+        public float Visemes_0;
+        public float Visemes_1;
+        public float Visemes_2;
+        public float Visemes_3;
+        public float Visemes_4;
+        public float Visemes_5;
+        public float Visemes_6;
+        public float Visemes_7;
+        public float Visemes_8;
+        public float Visemes_9;
+        public float Visemes_10;
+        public float Visemes_11;
+        public float Visemes_12;
+        public float Visemes_13;
+        public float Visemes_14;
+        public double Time;
+    }
 
     public enum FaceRegionConfidence
     {
@@ -2841,12 +2995,33 @@ public static partial class OVRPlugin
         Count = 2,
     }
 
+    public enum FaceViseme
+    {
+        Invalid = -1,
+        SIL = 0,
+        PP = 1,
+        FF = 2,
+        TH = 3,
+        DD = 4,
+        KK = 5,
+        CH = 6,
+        SS = 7,
+        NN = 8,
+        RR = 9,
+        AA = 10,
+        E = 11,
+        IH = 12,
+        OH = 13,
+        OU = 14,
+        Count = 15,
+    }
 
     public enum FaceConstants
     {
         MaxFaceExpressions = FaceExpression.Max,
         MaxFaceRegionConfidences = FaceRegionConfidence.Max,
         MaxFaceExpressions2 = FaceExpression2.Max,
+        FaceVisemesCount = FaceViseme.Count,
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -2918,6 +3093,7 @@ public static partial class OVRPlugin
         SpaceEraseComplete = 54,
         SpaceShareResult = 56,
         SpaceListSaveResult = 57,
+        SpaceShareToGroupsComplete = 58,
 
         SceneCaptureComplete = 100,
 
@@ -2933,12 +3109,25 @@ public static partial class OVRPlugin
         SpacesSaveResult = 302,
         SpacesEraseResult = 303,
 
+        ColocationSessionStartAdvertisementComplete = 370,
+        ColocationSessionAdvertisementComplete = 371,
+        ColocationSessionStopAdvertisementComplete = 372,
+        ColocationSessionStartDiscoveryComplete = 373,
+        ColocationSessionDiscoveryResult = 374,
+        ColocationSessionDiscoveryComplete = 375,
+        ColocationSessionStopDiscoveryComplete = 376,
 
         PassthroughLayerResumed = 500,
 
+        // XR_META_boundary_visibility
+        BoundaryVisibilityChanged = 510,
+
+        // XR_META_dynamic_object_tracker
+        CreateDynamicObjectTrackerResult = 650,
+        SetDynamicObjectTrackedClassesResult = 651,
 
 
-
+        ReferenceSpaceChangePending = 1160,
     }
 
     private const int EventDataBufferSize = 4000;
@@ -3203,6 +3392,8 @@ public static partial class OVRPlugin
         RoomLayout = 6,
         SpaceContainer = 7,
         TriangleMesh = 1000269000,
+        // XR_META_dynamic_object_tracker
+        DynamicObject = 1000288007,
     }
 
     public enum SpaceStorageLocation
@@ -3233,6 +3424,7 @@ public static partial class OVRPlugin
         None = 0,
         Ids = 1,
         Components = 2,
+        Group = 3,
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -3279,6 +3471,19 @@ public static partial class OVRPlugin
         public SpaceFilterInfoComponents ComponentsInfo;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SpaceQueryInfo2
+    {
+        public SpaceQueryType QueryType;
+        public int MaxQuerySpaces;
+        public double Timeout;
+        public SpaceStorageLocation Location;
+        public SpaceQueryActionType ActionType;
+        public SpaceQueryFilterType FilterType;
+        public SpaceFilterInfoIds IdInfo;
+        public SpaceFilterInfoComponents ComponentsInfo;
+        public Guid GroupUuidInfo;
+    }
 
     public const int SpatialEntityMaxQueryResultsPerEvent = 128;
 
@@ -3289,6 +3494,44 @@ public static partial class OVRPlugin
         public Guid uuid;
     }
 
+
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ColocationSessionStartAdvertisementInfo
+    {
+        public UInt32 PeerMetadataCount;
+
+        public unsafe byte* GroupMetadata;
+    }
+
+    public const int MaxQuerySpacesByGroup = 1024;
+
+    public enum ShareSpacesRecipientType
+    {
+        Group = 1
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ShareSpacesRecipientInfoBase
+    {
+        // Intentionally Empty
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ShareSpacesInfo
+    {
+        public ShareSpacesRecipientType RecipientType;
+        public unsafe ShareSpacesRecipientInfoBase* RecipientInfo;
+        public UInt32 SpaceCount;
+        public unsafe UInt64* Spaces;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ShareSpacesGroupRecipientInfo
+    {
+        public uint GroupCount;
+        public unsafe Guid* GroupUuids;
+    }
 
     public static string GuidToUuidString(Guid guid)
     {
@@ -3316,6 +3559,9 @@ public static partial class OVRPlugin
         Ids = 2,
         Component = 3,
     }
+
+
+
 
     //-----------------------------------------------------------------
     // Methods
@@ -3564,7 +3810,7 @@ public static partial class OVRPlugin
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
             return 2;
 #else
-            if (initialized && version >= OVRP_1_6_0.version)
+            if (version >= OVRP_1_6_0.version)
                 return OVRP_1_6_0.ovrp_GetSystemRecommendedMSAALevel();
             else
                 return 2;
@@ -3850,13 +4096,34 @@ public static partial class OVRPlugin
         }
     }
 
+#if UNITY_OPENXR_PLUGIN_1_11_0_OR_NEWER
+    private static PerformanceLevelHint ProcessorPerformanceLevelToPerformanceLevelHint(ProcessorPerformanceLevel level)
+    {
+        switch (level)
+        {
+            case ProcessorPerformanceLevel.PowerSavings:
+                return PerformanceLevelHint.PowerSavings;
+            case ProcessorPerformanceLevel.SustainedLow:
+                return PerformanceLevelHint.SustainedLow;
+            case ProcessorPerformanceLevel.SustainedHigh:
+                return PerformanceLevelHint.SustainedHigh;
+            case ProcessorPerformanceLevel.Boost:
+                return PerformanceLevelHint.Boost;
+            default:
+                return PerformanceLevelHint.SustainedHigh;
+        }
+    }
+
+    private static ProcessorPerformanceLevel m_suggestedCpuPerfLevelOpenXR = ProcessorPerformanceLevel.SustainedHigh;
+#endif
+
     public static ProcessorPerformanceLevel suggestedCpuPerfLevel
     {
         get
         {
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
             return ProcessorPerformanceLevel.SustainedHigh;
-#else
+#elif !UNITY_OPENXR_PLUGIN_1_11_0_OR_NEWER
             if (version >= OVRP_1_71_0.version)
             {
                 ProcessorPerformanceLevel level;
@@ -3867,20 +4134,29 @@ public static partial class OVRPlugin
             }
 
             return ProcessorPerformanceLevel.SustainedHigh;
+#else
+            return m_suggestedCpuPerfLevelOpenXR;
 #endif
         }
         set
         {
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
             return;
-#else
+#elif !UNITY_OPENXR_PLUGIN_1_11_0_OR_NEWER
             if (version >= OVRP_1_71_0.version)
             {
                 OVRP_1_71_0.ovrp_SetSuggestedCpuPerformanceLevel(value);
             }
+#else
+            m_suggestedCpuPerfLevelOpenXR = value;
+            XrPerformanceSettingsFeature.SetPerformanceLevelHint(PerformanceDomain.Cpu, ProcessorPerformanceLevelToPerformanceLevelHint(value));
 #endif
         }
     }
+
+#if UNITY_OPENXR_PLUGIN_1_11_0_OR_NEWER
+    private static ProcessorPerformanceLevel m_suggestedGpuPerfLevelOpenXR = ProcessorPerformanceLevel.SustainedHigh;
+#endif
 
     public static ProcessorPerformanceLevel suggestedGpuPerfLevel
     {
@@ -3888,7 +4164,7 @@ public static partial class OVRPlugin
         {
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
             return ProcessorPerformanceLevel.SustainedHigh;
-#else
+#elif !UNITY_OPENXR_PLUGIN_1_11_0_OR_NEWER
             if (version >= OVRP_1_71_0.version)
             {
                 ProcessorPerformanceLevel level;
@@ -3899,17 +4175,22 @@ public static partial class OVRPlugin
             }
 
             return ProcessorPerformanceLevel.SustainedHigh;
+#else
+            return m_suggestedGpuPerfLevelOpenXR;
 #endif
         }
         set
         {
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
             return;
-#else
+#elif !UNITY_OPENXR_PLUGIN_1_11_0_OR_NEWER
             if (version >= OVRP_1_71_0.version)
             {
                 OVRP_1_71_0.ovrp_SetSuggestedGpuPerformanceLevel(value);
             }
+#else
+            m_suggestedGpuPerfLevelOpenXR = value;
+            XrPerformanceSettingsFeature.SetPerformanceLevelHint(PerformanceDomain.Gpu, ProcessorPerformanceLevelToPerformanceLevelHint(value));
 #endif
         }
     }
@@ -4032,6 +4313,30 @@ public static partial class OVRPlugin
         }
     }
 
+    public static bool premultipliedAlphaLayersSupported
+    {
+        get
+        {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+            return false;
+#else
+            return !Application.isMobilePlatform && version >= OVRP_1_3_0.version;
+#endif
+        }
+    }
+
+    public static bool unpremultipliedAlphaLayersSupported
+    {
+        get
+        {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+            return false;
+#else
+            return Application.isMobilePlatform;
+#endif
+        }
+    }
+
     [System.Obsolete("Deprecated. Please use SystemInfo.batteryStatus", false)]
     public static BatteryStatus batteryStatus
     {
@@ -4098,7 +4403,8 @@ public static partial class OVRPlugin
         bool overridePerLayerColorScaleAndOffset = false, Vector4 colorScale = default(Vector4),
         Vector4 colorOffset = default(Vector4), bool expensiveSuperSample = false, bool bicubic = false,
         bool efficientSuperSample = false, bool efficientSharpen = false, bool expensiveSharpen = false,
-        bool hidden = false, bool secureContent = false, bool automaticFiltering = false
+        bool hidden = false, bool secureContent = false, bool automaticFiltering = false,
+        bool premultipledAlpha = false
     )
     {
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
@@ -4132,6 +4438,8 @@ public static partial class OVRPlugin
                 flags |= (uint)OverlayFlag.SecureContent;
             if (automaticFiltering)
                 flags |= (uint)OverlayFlag.AutoFiltering;
+            if (premultipledAlpha)
+                flags |= (uint)OverlayFlag.PremultipliedAlpha;
             if (shape == OverlayShape.Cylinder || shape == OverlayShape.Cubemap)
             {
 #if UNITY_ANDROID && !UNITY_EDITOR
@@ -4319,6 +4627,28 @@ public static partial class OVRPlugin
             return OVRP_1_8_0.ovrp_Update2((int)Step.Render, -1 /*OVRP_CURRENT_FRAMEINDEX*/, 0.0) == Bool.True;
 
         return false;
+#endif
+    }
+
+    public static bool GetTrackingPoseEnabledForInvisibleSession()
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return true;
+#else
+        Bool enabled = Bool.True;
+        if (version >= OVRP_1_99_0.version)
+            OVRP_1_99_0.ovrp_GetTrackingPoseEnabledForInvisibleSession(out enabled);
+        return enabled == Bool.True;
+#endif
+    }
+
+    public static void SetTrackingPoseEnabledForInvisibleSession(bool enabled)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return;
+#else
+        if (version >= OVRP_1_99_0.version)
+            OVRP_1_99_0.ovrp_SetTrackingPoseEnabledForInvisibleSession(enabled ? Bool.True : Bool.False);
 #endif
     }
 #endif
@@ -4817,6 +5147,35 @@ public static partial class OVRPlugin
 #endif
     }
 
+    public static string GetCurrentInteractionProfileName(Hand hand)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return string.Empty;
+#else
+        string interactionProfile = string.Empty;
+
+        if (version >= OVRP_1_100_0.version)
+        {
+            IntPtr pathPtr = IntPtr.Zero;
+            try
+            {
+                pathPtr = Marshal.AllocHGlobal(sizeof(byte) * OVRP_1_68_0.OVRP_RENDER_MODEL_MAX_PATH_LENGTH);
+
+                if (OVRP_1_100_0.ovrp_GetCurrentInteractionProfileName(hand, pathPtr) == Result.Success)
+                {
+                    interactionProfile = Marshal.PtrToStringAnsi(pathPtr);
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(pathPtr);
+            }
+        }
+
+        return interactionProfile;
+#endif
+    }
+
     public static bool SetControllerVibration(uint controllerMask, float frequency, float amplitude)
     {
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
@@ -4890,6 +5249,8 @@ public static partial class OVRPlugin
         return false;
 #endif
     }
+
+
 
     public static HapticsDesc GetControllerHapticsDesc(uint controllerMask)
     {
@@ -5179,7 +5540,6 @@ public static partial class OVRPlugin
 #endif
     }
 
-
     public static bool SetControllerDrivenHandPoses(bool controllerDrivenHandPoses)
     {
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
@@ -5262,7 +5622,166 @@ public static partial class OVRPlugin
 #endif
     }
 
+    public static bool SetHandSkeletonVersion(OVRHandSkeletonVersion skeletonVersion)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return false;
+#else
+        if (skeletonVersion == OVRHandSkeletonVersion.Uninitialized)
+        {
+            HandSkeletonVersion = skeletonVersion;
+            return false;
+        }
 
+        if (version >= OVRP_1_103_0.version)
+        {
+            Result result = OVRP_1_103_0.ovrp_SetHandSkeletonVersion(skeletonVersion);
+            if (result == Result.Success)
+            {
+                HandSkeletonVersion = skeletonVersion;
+            }
+            return result == Result.Success;
+        }
+        return false;
+#endif // OVRPLUGIN_UNSUPPORTED_PLATFORM
+    }
+
+    public static bool GetActionStateBoolean(string actionName, out bool result)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        result = false;
+        return false;
+#else
+        Bool ovrResult = Bool.False;
+        result = false;
+
+        if (version >= OVRP_1_95_0.version)
+        {
+            var outcome = OVRP_1_95_0.ovrp_GetActionStateBoolean(actionName, ref ovrResult);
+            if (outcome == Result.Success)
+            {
+                result = ovrResult == Bool.True;
+                return true;
+            }
+            else
+            {
+                Debug.LogError($"Error calling GetActionStateBoolean: {outcome}");
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+#endif
+    }
+
+    public static bool GetActionStateFloat(string actionName, out float result)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        result = 0;
+        return false;
+#else
+        result = 0f;
+
+        if (version >= OVRP_1_95_0.version)
+        {
+            var outcome = OVRP_1_95_0.ovrp_GetActionStateFloat(actionName, ref result);
+            if (outcome == Result.Success)
+            {
+                return true;
+            }
+            else
+            {
+                Debug.LogError($"Error calling GetActionStateFloat: {outcome}");
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+#endif
+    }
+
+    public static bool GetActionStatePose(string actionName, out Posef result)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        result = default(Posef);
+        return false;
+#else
+        result = new Posef();
+        if (version >= OVRP_1_95_0.version)
+        {
+            var outcome = OVRP_1_95_0.ovrp_GetActionStatePose(actionName, ref result);
+            if (outcome == Result.Success)
+            {
+                return true;
+            }
+            else
+            {
+                Debug.LogError($"Error calling GetActionStatePose: {outcome}");
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+#endif
+    }
+
+    public static bool GetActionStatePose(string actionName, Hand hand, out Posef result)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        result = default(Posef);
+        return false;
+#else
+        result = new Posef();
+
+        if (version >= OVRP_1_100_0.version)
+        {
+            var outcome = OVRP_1_100_0.ovrp_GetActionStatePose2(actionName, hand, ref result);
+            if (outcome == Result.Success)
+            {
+                return true;
+            }
+            else
+            {
+                Debug.LogError($"Error calling GetActionStatePose2: {outcome}");
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+#endif
+    }
+
+    public static bool TriggerVibrationAction(string actionName, Hand hand, float duration, float amplitude)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return false;
+#else
+        if (version >= OVRP_1_100_0.version)
+        {
+            var outcome = OVRP_1_100_0.ovrp_TriggerVibrationAction(actionName, hand, duration, amplitude);
+            if (outcome == Result.Success)
+            {
+                return true;
+            }
+            else
+            {
+                Debug.LogError($"Error calling TriggerVibrationAction: {outcome}");
+                return false;
+            }
+        } else
+        {
+            return false;
+        }
+#endif
+    }
 
     public static bool SetWideMotionModeHandPoses(bool wideMotionModeFusionHandPoses)
     {
@@ -5287,7 +5806,7 @@ public static partial class OVRPlugin
         if (version >= OVRP_1_93_0.version)
         {
             Bool enabled = OVRPlugin.Bool.False;
-            Result result = OVRP_1_93_0.ovrp_IsSetWideMotionModeHandPosesEnabled(ref enabled);
+            Result result = OVRP_1_93_0.ovrp_IsWideMotionModeHandPosesEnabled(ref enabled);
             if (result == Result.Success)
             {
                 return enabled == OVRPlugin.Bool.True;
@@ -7216,6 +7735,30 @@ public static partial class OVRPlugin
 #endif
     }
 
+    public static Result SendUnifiedEvent(
+            Bool isEssential,
+            string productType,
+            string eventName,
+            string event_metadata_json,
+            string project_name = "",
+            string event_entrypoint = "",
+            string project_guid = "",
+            string event_type = "",
+            string event_target = "",
+            string error_msg = "",
+            string is_internal = "")
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version < OVRP_1_109_0.version)
+        {
+            return Result.Failure_Unsupported;
+        }
+        return OVRP_1_109_0.ovrp_SendUnifiedEvent(isEssential, productType, eventName, event_metadata_json, project_name, event_entrypoint, project_guid, event_type, event_target, error_msg, is_internal);
+#endif
+    }
+
     public static bool SetHeadPoseModifier(ref Quatf relativeRotation, ref Vector3f relativeTranslation)
     {
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
@@ -8102,6 +8645,10 @@ public static partial class OVRPlugin
     }
 
     private static HandStateInternal cachedHandState = new HandStateInternal();
+    private static HandState3Internal cachedHandState3 = new HandState3Internal();
+
+
+    public static OVRHandSkeletonVersion HandSkeletonVersion { get; private set; } = OVRHandSkeletonVersion.OVR;
 
     private static Quaternion LeftBoneRotator = Quaternion.AngleAxis(180f, Vector3.right) * Quaternion.AngleAxis(270f, Vector3.up);
     private static Quaternion RightBoneRotator = Quaternion.AngleAxis(270f, Vector3.up);
@@ -8117,6 +8664,118 @@ public static partial class OVRPlugin
             stepId = Step.Render;
         }
 
+        if (version >= OVRP_1_103_0.version && HandSkeletonVersion == OVRHandSkeletonVersion.OpenXR)
+        {
+            Result res = Result.Failure;
+            res = OVRP_1_103_0.ovrp_GetHandState3(stepId, -1, hand, out cachedHandState3);
+
+            if (res == Result.Success)
+            {
+                // attempt to avoid allocations if client provides appropriately pre-initialized HandState
+                if (handState.BoneRotations == null ||
+                    handState.BoneRotations.Length != (int)SkeletonConstants.MaxXRHandBones)
+                {
+                    handState.BoneRotations = new Quatf[(int)SkeletonConstants.MaxXRHandBones];
+                }
+
+                if (handState.BonePositions == null ||
+                    handState.BonePositions.Length != (int)SkeletonConstants.MaxXRHandBones)
+                {
+                    handState.BonePositions = new Vector3f[(int)SkeletonConstants.MaxXRHandBones];
+                }
+
+                if (handState.PinchStrength == null || handState.PinchStrength.Length != (int)HandFinger.Max)
+                {
+                    handState.PinchStrength = new float[(int)HandFinger.Max];
+                }
+
+                if (handState.FingerConfidences == null || handState.FingerConfidences.Length != (int)HandFinger.Max)
+                {
+                    handState.FingerConfidences = new TrackingConfidence[(int)HandFinger.Max];
+                }
+
+                // unrolling the arrays is necessary to avoid per-frame allocations during marshaling
+                handState.Status = cachedHandState3.Status;
+                handState.RootPose = cachedHandState3.RootPose;
+
+                handState.BoneRotations[0] =    cachedHandState3.BonePoses_0.Orientation;
+                handState.BoneRotations[1] =    cachedHandState3.BonePoses_1.Orientation;
+                handState.BoneRotations[2] =    cachedHandState3.BonePoses_2.Orientation;
+                handState.BoneRotations[3] =    cachedHandState3.BonePoses_3.Orientation;
+                handState.BoneRotations[4] =    cachedHandState3.BonePoses_4.Orientation;
+                handState.BoneRotations[5] =    cachedHandState3.BonePoses_5.Orientation;
+                handState.BoneRotations[6] =    cachedHandState3.BonePoses_6.Orientation;
+                handState.BoneRotations[7] =    cachedHandState3.BonePoses_7.Orientation;
+                handState.BoneRotations[8] =    cachedHandState3.BonePoses_8.Orientation;
+                handState.BoneRotations[9] =    cachedHandState3.BonePoses_9.Orientation;
+                handState.BoneRotations[10] =   cachedHandState3.BonePoses_10.Orientation;
+                handState.BoneRotations[11] =   cachedHandState3.BonePoses_11.Orientation;
+                handState.BoneRotations[12] =   cachedHandState3.BonePoses_12.Orientation;
+                handState.BoneRotations[13] =   cachedHandState3.BonePoses_13.Orientation;
+                handState.BoneRotations[14] =   cachedHandState3.BonePoses_14.Orientation;
+                handState.BoneRotations[15] =   cachedHandState3.BonePoses_15.Orientation;
+                handState.BoneRotations[16] =   cachedHandState3.BonePoses_16.Orientation;
+                handState.BoneRotations[17] =   cachedHandState3.BonePoses_17.Orientation;
+                handState.BoneRotations[18] =   cachedHandState3.BonePoses_18.Orientation;
+                handState.BoneRotations[19] =   cachedHandState3.BonePoses_19.Orientation;
+                handState.BoneRotations[20] =   cachedHandState3.BonePoses_20.Orientation;
+                handState.BoneRotations[21] =   cachedHandState3.BonePoses_21.Orientation;
+                handState.BoneRotations[22] =   cachedHandState3.BonePoses_22.Orientation;
+                handState.BoneRotations[23] =   cachedHandState3.BonePoses_23.Orientation;
+                handState.BoneRotations[24] =   cachedHandState3.BonePoses_24.Orientation;
+                handState.BoneRotations[25] =   cachedHandState3.BonePoses_25.Orientation;
+
+                handState.BonePositions[0] = cachedHandState3.BonePoses_0.Position;
+                handState.BonePositions[1] = cachedHandState3.BonePoses_1.Position;
+                handState.BonePositions[2] = cachedHandState3.BonePoses_2.Position;
+                handState.BonePositions[3] = cachedHandState3.BonePoses_3.Position;
+                handState.BonePositions[4] = cachedHandState3.BonePoses_4.Position;
+                handState.BonePositions[5] = cachedHandState3.BonePoses_5.Position;
+                handState.BonePositions[6] = cachedHandState3.BonePoses_6.Position;
+                handState.BonePositions[7] = cachedHandState3.BonePoses_7.Position;
+                handState.BonePositions[8] = cachedHandState3.BonePoses_8.Position;
+                handState.BonePositions[9] = cachedHandState3.BonePoses_9.Position;
+                handState.BonePositions[10] = cachedHandState3.BonePoses_10.Position;
+                handState.BonePositions[11] = cachedHandState3.BonePoses_11.Position;
+                handState.BonePositions[12] = cachedHandState3.BonePoses_12.Position;
+                handState.BonePositions[13] = cachedHandState3.BonePoses_13.Position;
+                handState.BonePositions[14] = cachedHandState3.BonePoses_14.Position;
+                handState.BonePositions[15] = cachedHandState3.BonePoses_15.Position;
+                handState.BonePositions[16] = cachedHandState3.BonePoses_16.Position;
+                handState.BonePositions[17] = cachedHandState3.BonePoses_17.Position;
+                handState.BonePositions[18] = cachedHandState3.BonePoses_18.Position;
+                handState.BonePositions[19] = cachedHandState3.BonePoses_19.Position;
+                handState.BonePositions[20] = cachedHandState3.BonePoses_20.Position;
+                handState.BonePositions[21] = cachedHandState3.BonePoses_21.Position;
+                handState.BonePositions[22] = cachedHandState3.BonePoses_22.Position;
+                handState.BonePositions[23] = cachedHandState3.BonePoses_23.Position;
+                handState.BonePositions[24] = cachedHandState3.BonePoses_24.Position;
+                handState.BonePositions[25] = cachedHandState3.BonePoses_25.Position;
+
+                handState.Pinches = cachedHandState3.Pinches;
+                handState.PinchStrength[0] = cachedHandState3.PinchStrength_0;
+                handState.PinchStrength[1] = cachedHandState3.PinchStrength_1;
+                handState.PinchStrength[2] = cachedHandState3.PinchStrength_2;
+                handState.PinchStrength[3] = cachedHandState3.PinchStrength_3;
+                handState.PinchStrength[4] = cachedHandState3.PinchStrength_4;
+                handState.PointerPose = cachedHandState3.PointerPose;
+                handState.HandScale = cachedHandState3.HandScale;
+                handState.HandConfidence = cachedHandState3.HandConfidence;
+                handState.FingerConfidences[0] = cachedHandState3.FingerConfidences_0;
+                handState.FingerConfidences[1] = cachedHandState3.FingerConfidences_1;
+                handState.FingerConfidences[2] = cachedHandState3.FingerConfidences_2;
+                handState.FingerConfidences[3] = cachedHandState3.FingerConfidences_3;
+                handState.FingerConfidences[4] = cachedHandState3.FingerConfidences_4;
+                handState.RequestedTimeStamp = cachedHandState3.RequestedTimeStamp;
+                handState.SampleTimeStamp = cachedHandState3.SampleTimeStamp;
+
+                return true;
+            }
+            else
+            {
+                return false;
+            }
+        }
 
         if (version >= OVRP_1_44_0.version)
         {
@@ -8200,6 +8859,37 @@ public static partial class OVRPlugin
 #endif
     }
 
+    // TODO: This will also need to be updated to support Hand Skeletons V2
+    private static HandTrackingStateInternal cachedHandTrackingState = new HandTrackingStateInternal();
+    public static bool GetHandTrackingState(Step stepId, Hand hand, ref HandTrackingState handTrackingState)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return false;
+#else
+        if (nativeXrApi == XrApi.OpenXR && stepId == Step.Physics)
+        {
+            Debug.LogWarning("Step.Physics is deprecated when using OpenXR");
+            stepId = Step.Render;
+        }
+
+        if (version < OVRP_1_81_0.version)
+        {
+            return false;
+        }
+
+        Result res = OVRP_1_106_0.ovrp_GetHandTrackingState(stepId, -1, hand, out cachedHandTrackingState);
+        if (res != Result.Success)
+        {
+            return false;
+        }
+
+        if (version >= OVRP_1_106_0.version)
+        {
+            handTrackingState.Microgesture = cachedHandTrackingState.Microgesture;
+        }
+        return true;
+#endif
+    }
 
     public static bool IsValidBone(BoneId bone, SkeletonType skeletonType)
     {
@@ -8208,6 +8898,9 @@ public static partial class OVRPlugin
             case SkeletonType.HandLeft:
             case SkeletonType.HandRight:
                 return (bone >= BoneId.Hand_Start) && (bone <= BoneId.Hand_End);
+            case SkeletonType.XRHandLeft:
+            case SkeletonType.XRHandRight:
+                return (bone >= BoneId.XRHand_Start) && (bone <= BoneId.XRHand_End);
             case SkeletonType.Body:
                 return (bone >= BoneId.Body_Start) && (bone <= BoneId.Body_End);
             case SkeletonType.FullBody:
@@ -8912,83 +9605,6 @@ public static partial class OVRPlugin
     }
 
 
-    public static bool StartKeyboardTracking(UInt64 trackedKeyboardId)
-    {
-#if OVRPLUGIN_UNSUPPORTED_PLATFORM
-        return false;
-#else
-        if (version >= OVRP_1_68_0.version)
-        {
-            Result result;
-            result = OVRP_1_68_0.ovrp_StartKeyboardTracking(trackedKeyboardId);
-            return result == Result.Success;
-        }
-        else
-        {
-            return false;
-        }
-#endif
-    }
-
-    public static bool StopKeyboardTracking()
-    {
-#if OVRPLUGIN_UNSUPPORTED_PLATFORM
-        return false;
-#else
-        if (version >= OVRP_1_68_0.version)
-        {
-            Result result;
-            result = OVRP_1_68_0.ovrp_StopKeyboardTracking();
-            return result == Result.Success;
-        }
-        else
-        {
-            return false;
-        }
-#endif
-    }
-
-    public static bool GetKeyboardState(Step stepId, out KeyboardState keyboardState)
-    {
-        keyboardState = default(KeyboardState);
-
-#if OVRPLUGIN_UNSUPPORTED_PLATFORM
-        return false;
-#else
-        if (version >= OVRP_1_68_0.version)
-        {
-            Result result;
-            result = OVRP_1_68_0.ovrp_GetKeyboardState(stepId, -1, out keyboardState);
-            return result == Result.Success;
-        }
-        else
-        {
-            return false;
-        }
-#endif
-    }
-
-    public static bool GetSystemKeyboardDescription(TrackedKeyboardQueryFlags keyboardQueryFlags,
-        out KeyboardDescription keyboardDescription)
-    {
-        keyboardDescription = default(KeyboardDescription);
-
-#if OVRPLUGIN_UNSUPPORTED_PLATFORM
-        return false;
-#else
-        if (version >= OVRP_1_68_0.version)
-        {
-            Result result;
-            result = OVRP_1_68_0.ovrp_GetSystemKeyboardDescription(keyboardQueryFlags, out keyboardDescription);
-            return result == Result.Success;
-        }
-        else
-        {
-            return false;
-        }
-#endif
-    }
-
 
     // Virtual keyboard calls
 
@@ -9516,6 +10132,67 @@ public static partial class OVRPlugin
 #endif
     }
 
+    private static FaceVisemesStateInternal cachedFaceVisemesState = new FaceVisemesStateInternal();
+
+    public static OVRPlugin.Result GetFaceVisemesState(Step stepId, ref FaceVisemesState faceVisemesState)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return OVRPlugin.Result.Failure_Unsupported;
+#else
+        if (version >= OVRP_1_104_0.version)
+        {
+            Result res = OVRP_1_104_0.ovrp_GetFaceVisemesState(stepId, -1 /*OVRP_CURRENT_FRAMEINDEX*/, out cachedFaceVisemesState);
+            if (res != Result.Success)
+            {
+                return res;
+            }
+
+            // attempt to avoid allocations if client provides appropriately pre-initialized HandState
+            if (faceVisemesState.Visemes == null ||
+                faceVisemesState.Visemes.Length != (int)FaceViseme.Count)
+            {
+                faceVisemesState.Visemes = new float[(int)FaceViseme.Count];
+            }
+
+            // unrolling the arrays is necessary to avoid per-frame allocations during marshaling
+            faceVisemesState.Visemes[0] = cachedFaceVisemesState.Visemes_0;
+            faceVisemesState.Visemes[1] = cachedFaceVisemesState.Visemes_1;
+            faceVisemesState.Visemes[2] = cachedFaceVisemesState.Visemes_2;
+            faceVisemesState.Visemes[3] = cachedFaceVisemesState.Visemes_3;
+            faceVisemesState.Visemes[4] = cachedFaceVisemesState.Visemes_4;
+            faceVisemesState.Visemes[5] = cachedFaceVisemesState.Visemes_5;
+            faceVisemesState.Visemes[6] = cachedFaceVisemesState.Visemes_6;
+            faceVisemesState.Visemes[7] = cachedFaceVisemesState.Visemes_7;
+            faceVisemesState.Visemes[8] = cachedFaceVisemesState.Visemes_8;
+            faceVisemesState.Visemes[9] = cachedFaceVisemesState.Visemes_9;
+            faceVisemesState.Visemes[10] = cachedFaceVisemesState.Visemes_10;
+            faceVisemesState.Visemes[11] = cachedFaceVisemesState.Visemes_11;
+            faceVisemesState.Visemes[12] = cachedFaceVisemesState.Visemes_12;
+            faceVisemesState.Visemes[13] = cachedFaceVisemesState.Visemes_13;
+            faceVisemesState.Visemes[14] = cachedFaceVisemesState.Visemes_14;
+            faceVisemesState.IsValid = cachedFaceVisemesState.IsValid == Bool.True;
+            faceVisemesState.Time = cachedFaceVisemesState.Time;
+
+            return OVRPlugin.Result.Success;
+        }
+
+        return OVRPlugin.Result.Failure_Unsupported;
+#endif
+    }
+
+    public static OVRPlugin.Result SetFaceTrackingVisemesEnabled(bool enabled)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return OVRPlugin.Result.Failure_Unsupported;
+#else
+        if (version >= OVRP_1_104_0.version)
+        {
+            return OVRP_1_104_0.ovrp_SetFaceTrackingVisemesEnabled(enabled ? Bool.True : Bool.False);
+        }
+
+        return OVRPlugin.Result.Failure_Unsupported;
+#endif
+    }
 
 
     /// <summary>
@@ -9636,6 +10313,14 @@ public static partial class OVRPlugin
         value == Bool.True;
 #endif //OVRPLUGIN_UNSUPPORTED_PLATFORM
 
+    public static bool faceTrackingVisemesSupported =>
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        false;
+#else
+        version >= OVRP_1_104_0.version &&
+        OVRP_1_104_0.ovrp_GetFaceTrackingVisemesSupported(out var value) == Result.Success &&
+        value == Bool.True;
+#endif //OVRPLUGIN_UNSUPPORTED_PLATFORM
 
     public static bool StartFaceTracking2(FaceTrackingDataSource[] requestedFaceTrackingDataSources) =>
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
@@ -9897,6 +10582,93 @@ public static partial class OVRPlugin
 #endif
     }
 
+    internal static double GetPredictedDisplayTime()
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return 0;
+#else
+        if (version < OVRP_1_44_0.version)
+        {
+            return 0;
+        }
+
+        double predictedDisplayTime = 0;
+        if (OVRP_1_44_0.ovrp_GetPredictedDisplayTime(-1 /*OVRP_CURRENT_FRAMEINDEX*/, ref predictedDisplayTime) == Result.Success)
+        {
+            return predictedDisplayTime;
+        }
+
+        return 0;
+#endif
+    }
+
+    internal static IntPtr GetOpenXRInstanceProcAddrFunc()
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return IntPtr.Zero;
+#else
+        if (version < OVRP_1_104_0.version)
+        {
+            return IntPtr.Zero;
+        }
+
+        IntPtr func = IntPtr.Zero;
+        if (OVRP_1_104_0.ovrp_GetOpenXRInstanceProcAddrFunc(ref func) == Result.Success)
+        {
+            return func;
+        }
+
+        return IntPtr.Zero;
+#endif
+    }
+
+    public delegate void OpenXREventDelegateType(IntPtr data, IntPtr context);
+
+    internal static Result RegisterOpenXREventHandler(OpenXREventDelegateType eventHandler)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version < OVRP_1_104_0.version)
+        {
+            return Result.Failure_Unsupported;
+        }
+        return OVRP_1_104_0.ovrp_RegisterOpenXREventHandler(eventHandler, IntPtr.Zero);
+#endif
+    }
+
+    internal static Result UnregisterOpenXREventHandler(OpenXREventDelegateType eventHandler)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version < OVRP_1_104_0.version)
+        {
+            return Result.Failure_Unsupported;
+        }
+        return OVRP_1_104_0.ovrp_UnregisterOpenXREventHandler(eventHandler);
+#endif
+    }
+
+    internal static UInt64 GetAppSpace()
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return 0;
+#else
+        if (version < OVRP_1_107_0.version)
+        {
+            return 0;
+        }
+
+        UInt64 appSpace = 0;
+        if (OVRP_1_107_0.ovrp_GetAppSpace(ref appSpace) == Result.Success)
+        {
+            return appSpace;
+        };
+        return 0;
+#endif
+    }
+
     public static bool SetKeyboardOverlayUV(Vector2f uv)
     {
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
@@ -9933,18 +10705,17 @@ public static partial class OVRPlugin
     }
 
     public static bool SetSpaceComponentStatus(UInt64 space, SpaceComponentType componentType, bool enable,
-        double timeout, out UInt64 requestId)
+        double timeout, out UInt64 requestId
+        )
     {
         requestId = 0;
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
         return false;
 #else
 
-        var spaceSet = version >= OVRP_1_72_0.version
-                       && OVRP_1_72_0.ovrp_SetSpaceComponentStatus(ref space, componentType, ToBool(enable), timeout,
-                           out requestId) == Result.Success;
-
-        return spaceSet;
+        return version >= OVRP_1_72_0.version
+               && OVRP_1_72_0.ovrp_SetSpaceComponentStatus(ref space, componentType, ToBool(enable), timeout,
+                   out requestId) == Result.Success;
 #endif
     }
 
@@ -10111,6 +10882,53 @@ public static partial class OVRPlugin
 #endif
     }
 
+    public static Result QuerySpaces2(SpaceQueryInfo2 queryInfo, out UInt64 requestId)
+    {
+        requestId = 0;
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version >= OVRP_1_103_0.version)
+        {
+            if (queryInfo.FilterType == SpaceQueryFilterType.Ids)
+            {
+                if (queryInfo.IdInfo.Ids?.Length > SpaceFilterInfoIdsMaxSize)
+                {
+                    Debug.LogError("QuerySpaces attempted to query more uuids than the maximum number supported: " +
+                                   SpaceFilterInfoIdsMaxSize);
+                    return Result.Failure_InvalidParameter;
+                }
+            }
+            else if (queryInfo.FilterType == SpaceQueryFilterType.Components)
+            {
+                if (queryInfo.ComponentsInfo.Components?.Length > SpaceFilterInfoComponentsMaxSize)
+                {
+                    Debug.LogError("QuerySpaces attempted to query more components than the maximum " +
+                                   "number supported: " + SpaceFilterInfoComponentsMaxSize);
+                    return Result.Failure_InvalidParameter;
+                }
+            }
+
+            // The array size must be exactly SpaceFilterInfoIdsMaxSize or else the data marshaling will fail
+            if (queryInfo.IdInfo.Ids?.Length != SpaceFilterInfoIdsMaxSize)
+            {
+                Array.Resize(ref queryInfo.IdInfo.Ids, SpaceFilterInfoIdsMaxSize);
+            }
+
+            // The array size must be exactly SpaceFilterInfoComponentsMaxSize or else the data marshaling will fail
+            if (queryInfo.ComponentsInfo.Components?.Length != SpaceFilterInfoComponentsMaxSize)
+            {
+                Array.Resize(ref queryInfo.ComponentsInfo.Components, SpaceFilterInfoComponentsMaxSize);
+            }
+
+            return OVRP_1_103_0.ovrp_QuerySpaces2(ref queryInfo, out requestId);
+        }
+        else
+        {
+            return Result.Failure_NotYetImplemented;
+        }
+#endif
+    }
 
     public static unsafe bool RetrieveSpaceQueryResults(UInt64 requestId,
         out NativeArray<SpaceQueryResult> results, Allocator allocator)
@@ -10341,7 +11159,7 @@ public static partial class OVRPlugin
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct RoomLayoutInternal
+    internal struct RoomLayoutInternal
     {
         public Guid floorUuid;
         public Guid ceilingUuid;
@@ -10437,7 +11255,19 @@ public static partial class OVRPlugin
 
     public static bool GetSpaceSemanticLabels(UInt64 space, out string labels)
     {
-        labels = "";
+        char[] buffer = null;
+        if (GetSpaceSemanticLabelsNonAlloc(space, ref buffer, out int length))
+        {
+            labels = new string(buffer, 0, length);
+            return true;
+        }
+        labels = null;
+        return false;
+    }
+
+    internal static unsafe bool GetSpaceSemanticLabelsNonAlloc(UInt64 space, ref char[] buffer, out int length)
+    {
+        length = -1;
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
         return false;
 #else
@@ -10452,9 +11282,19 @@ public static partial class OVRPlugin
             if (result == Result.Success)
             {
                 labelsInternal.byteCapacityInput = labelsInternal.byteCountOutput;
-                labelsInternal.labels = Marshal.AllocHGlobal(sizeof(byte) * labelsInternal.byteCountOutput);
+                length = labelsInternal.byteCountOutput;
+                labelsInternal.labels = Marshal.AllocHGlobal(length);
                 result = OVRP_1_72_0.ovrp_GetSpaceSemanticLabels(ref space, ref labelsInternal);
-                labels = Marshal.PtrToStringAnsi(labelsInternal.labels, labelsInternal.byteCountOutput);
+
+                if (buffer == null)
+                    buffer = new char[length];
+                else if (buffer.Length < length)
+                    buffer = new char[Math.Max(buffer.Length * 2, length)];
+
+                byte* bytePtr = (byte*)labelsInternal.labels;
+                for (int i = 0; i < length; i++)
+                    buffer[i] = (char)bytePtr[i];
+
                 Marshal.FreeHGlobal(labelsInternal.labels);
             }
 
@@ -10618,7 +11458,7 @@ public static partial class OVRPlugin
 #endif
     }
 
-    public static bool RequestSceneCapture(string requestString, out UInt64 requestId)
+    public static bool RequestSceneCapture(out UInt64 requestId)
     {
         requestId = 0;
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
@@ -10628,8 +11468,7 @@ public static partial class OVRPlugin
         {
             var sceneCaptureRequest = new SceneCaptureRequestInternal
             {
-                requestByteCount = requestString == null ? 0 : System.Text.Encoding.ASCII.GetByteCount(requestString),
-                request = requestString,
+                requestByteCount = 0
             };
             Result result = OVRP_1_72_0.ovrp_RequestSceneCapture(ref sceneCaptureRequest, out requestId);
             return (result == Result.Success);
@@ -11039,6 +11878,91 @@ public static partial class OVRPlugin
         }
     }
 
+    public static Result StartColocationSessionAdvertisement(ColocationSessionStartAdvertisementInfo info, out UInt64 requestId)
+    {
+        requestId = 0;
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version >= OVRP_1_103_0.version)
+        {
+            return OVRP_1_103_0.ovrp_StartColocationAdvertisement(in info, out requestId);
+        }
+        else
+        {
+            return Result.Failure_NotYetImplemented;
+        }
+#endif
+    }
+
+    public static Result StopColocationSessionAdvertisement(out UInt64 requestId)
+    {
+        requestId = 0;
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version >= OVRP_1_103_0.version)
+        {
+            return OVRP_1_103_0.ovrp_StopColocationAdvertisement(out requestId);
+        }
+        else
+        {
+            return Result.Failure_NotYetImplemented;
+        }
+#endif
+    }
+
+    public static Result StartColocationSessionDiscovery(out UInt64 requestId)
+    {
+        requestId = 0;
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version >= OVRP_1_103_0.version)
+        {
+            return OVRP_1_103_0.ovrp_StartColocationDiscovery(out requestId);
+        }
+        else
+        {
+            return Result.Failure_NotYetImplemented;
+        }
+#endif
+    }
+
+    public static Result StopColocationSessionDiscovery(out UInt64 requestId)
+    {
+        requestId = 0;
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version >= OVRP_1_103_0.version)
+        {
+            return OVRP_1_103_0.ovrp_StopColocationDiscovery(out requestId);
+        }
+        else
+        {
+            return Result.Failure_NotYetImplemented;
+        }
+#endif
+    }
+
+    public static Result ShareSpaces(in ShareSpacesInfo info, out ulong requestId)
+    {
+        requestId = default;
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version >= OVRP_1_103_0.version)
+        {
+            return OVRP_1_103_0.ovrp_ShareSpaces2(in info, out requestId);
+        }
+        else
+        {
+            return Result.Failure_NotYetImplemented;
+        }
+#endif
+    }
+
 
 
 
@@ -11101,10 +12025,154 @@ public static partial class OVRPlugin
     }
 
 
+    public enum BoundaryVisibility
+    {
+        NotSuppressed = 1,
+        Suppressed = 2
+    }
+
+    public static Result RequestBoundaryVisibility(BoundaryVisibility boundaryVisibility)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        return version < OVRP_1_98_0.version
+            ? Result.Failure_NotYetImplemented
+            : OVRP_1_98_0.ovrp_RequestBoundaryVisibility(boundaryVisibility);
+#endif
+    }
+
+    public static Result GetBoundaryVisibility(out BoundaryVisibility boundaryVisibility)
+    {
+        // default = 0, which is undefined
+        boundaryVisibility = default;
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        return version < OVRP_1_98_0.version
+            ? Result.Failure_NotYetImplemented
+            : OVRP_1_98_0.ovrp_GetBoundaryVisibility(out boundaryVisibility);
+#endif
+    }
 
 
 
+    public enum DynamicObjectClass
+    {
+        None = 0,
+        Keyboard = 1000587000,
+    }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct DynamicObjectTrackedClassesSetInfo
+    {
+        public unsafe DynamicObjectClass* Classes;
+        public uint ClassCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct DynamicObjectData
+    {
+        public DynamicObjectClass ClassType;
+    }
+
+    public static Result CreateDynamicObjectTracker(out ulong tracker)
+    {
+        tracker = default;
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        return version >= OVRP_1_104_0.version
+            ? OVRP_1_104_0.ovrp_CreateDynamicObjectTracker(out tracker)
+            : Result.Failure_Unsupported;
+#endif
+    }
+
+    public static OVRTask<OVRResult<ulong, Result>> CreateDynamicObjectTrackerAsync()
+    {
+        // The task id and type must match OVRManager's case OVRPlugin.EventType.CreateDynamicObjectTrackerResult
+        return OVRTask
+            .Build(CreateDynamicObjectTracker(out var tracker), tracker, EventType.CreateDynamicObjectTrackerResult)
+            .ToTask<ulong, Result>();
+    }
+
+    public static Result DestroyDynamicObjectTracker(ulong tracker)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        return version >= OVRP_1_104_0.version
+            ? OVRP_1_104_0.ovrp_DestroyDynamicObjectTracker(tracker)
+            : Result.Failure_Unsupported;
+#endif
+    }
+
+    public static unsafe Result SetDynamicObjectTrackedClasses(ulong tracker, ReadOnlySpan<DynamicObjectClass> classes)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version < OVRP_1_104_0.version) return Result.Failure_Unsupported;
+
+        fixed (DynamicObjectClass* ptr = classes)
+        {
+            return OVRP_1_104_0.ovrp_SetDynamicObjectTrackedClasses(tracker, new()
+            {
+                Classes = ptr,
+                ClassCount = (uint)classes.Length,
+            });
+        }
+#endif
+    }
+
+    public static OVRTask<OVRResult<Result>> SetDynamicObjectTrackedClassesAsync(ulong tracker,
+        ReadOnlySpan<DynamicObjectClass> classes)
+    {
+        // The task id and type must match OVRManager's case OVRPlugin.EventType.SetDynamicObjectTrackedClassesResult
+        return OVRTask
+            .Build(SetDynamicObjectTrackedClasses(tracker, classes), tracker, EventType.SetDynamicObjectTrackedClassesResult)
+            .ToResultTask<Result>();
+    }
+
+    public static Result GetSpaceDynamicObjectData(UInt64 space, out DynamicObjectData data)
+    {
+        data = default;
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        return version >= OVRP_1_104_0.version
+            ? OVRP_1_104_0.ovrp_GetSpaceDynamicObjectData(ref space, out data)
+            : Result.Failure_Unsupported;
+#endif
+    }
+
+    public static Result GetDynamicObjectTrackerSupported(out bool value)
+    {
+        value = default;
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version < OVRP_1_104_0.version) return Result.Failure_Unsupported;
+
+        var result = OVRP_1_104_0.ovrp_GetDynamicObjectTrackerSupported(out var supported);
+        value = supported == Bool.True;
+        return result;
+#endif
+    }
+
+    public static Result GetDynamicObjectKeyboardSupported(out bool value)
+    {
+        value = default;
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version < OVRP_1_104_0.version) return Result.Failure_Unsupported;
+
+        var result = OVRP_1_104_0.ovrp_GetDynamicObjectKeyboardSupported(out var supported);
+        value = supported == Bool.True;
+        return result;
+#endif
+    }
 
     public class UnityOpenXR
     {
@@ -11185,6 +12253,28 @@ public static partial class OVRPlugin
             if (version >= OVRP_1_71_0.version)
             {
                 OVRP_1_71_0.ovrp_UnityOpenXR_OnAppSpaceChange(xrSpace);
+            }
+#endif
+        }
+
+        public static void OnAppSpaceChange2(UInt64 xrSpace, int spaceFlags)
+        {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+#else
+            if (version >= OVRP_1_108_0.version)
+            {
+                OVRP_1_108_0.ovrp_UnityOpenXR_OnAppSpaceChange2(xrSpace, spaceFlags);
+            }
+#endif
+        }
+
+        public static void AllowVisibilityMesh(bool enabled)
+        {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+#else
+            if (version >= OVRP_1_109_0.version)
+            {
+                OVRP_1_109_0.ovrp_AllowVisibilityMask(enabled ? Bool.True : Bool.False);
             }
 #endif
         }
@@ -11287,6 +12377,53 @@ public static partial class OVRPlugin
     }
 
 
+
+
+
+
+
+
+
+    public enum FutureState
+    {
+        Pending = 1,
+        Ready = 2,
+    }
+
+    public static Result PollFuture(ulong future, out FutureState state)
+    {
+        state = default;
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        return version >= OVRP_1_103_0.version
+            ? OVRP_1_103_0.ovrp_PollFuture(future, out state)
+            : Result.Failure_NotYetImplemented;
+#endif
+    }
+
+    public static Result CancelFuture(ulong future)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        return version >= OVRP_1_103_0.version
+            ? OVRP_1_103_0.ovrp_CancelFuture(future)
+            : Result.Failure_NotYetImplemented;
+#endif
+    }
+
+    public static Result SetExternalLayerDynresEnabled(Bool enabled)
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version < OVRP_1_104_0.version) return Result.Failure_NotYetImplemented;
+
+        return OVRP_1_104_0.ovrp_SetExternalLayerDynresEnabled(enabled);
+#endif
+    }
+
     public static Result SetDeveloperTelemetryConsent(Bool consent)
     {
 #if OVRPLUGIN_UNSUPPORTED_PLATFORM
@@ -11297,6 +12434,40 @@ public static partial class OVRPlugin
             return Result.Failure_Unsupported;
         }
         return OVRP_1_95_0.ovrp_SetDeveloperTelemetryConsent(consent);
+#endif
+    }
+
+
+
+
+
+
+
+    public static Result SendMicrogestureHint()
+    {
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        if (version < OVRP_1_106_0.version)
+        {
+            return Result.Failure_Unsupported;
+        }
+
+        OVRP_1_106_0.ovrp_SendMicrogestureHint();
+        return Result.Success;
+#endif
+    }
+
+    public static Result GetStationaryReferenceSpaceId(out Guid generationId)
+    {
+        generationId = default;
+#if OVRPLUGIN_UNSUPPORTED_PLATFORM
+        return Result.Failure_Unsupported;
+#else
+        return version >= OVRP_1_109_0.version
+            ? OVRP_1_109_0.ovrp_GetStationaryReferenceSpaceId(out generationId)
+            : Result.Failure_NotYetImplemented;
+
 #endif
     }
 
@@ -11512,6 +12683,17 @@ public static partial class OVRPlugin
 #endif
         }
 
+        public static void MarkerStartForJoin(int markerId, string joinId, Bool cancelMarkerIfAppBackgrounded, int instanceKey = DefaultInstanceKey,
+            long timestampMs = AutoSetTimestampMs)
+        {
+#if OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
+            return;
+#else
+            if (version < OVRP_1_105_0.version) return;
+            OVRP_1_105_0.ovrp_QplMarkerStartForJoin(markerId, joinId, cancelMarkerIfAppBackgrounded, instanceKey, timestampMs);
+#endif
+        }
+
         public static void MarkerEnd(int markerId, Qpl.ResultType resultTypeId = Qpl.ResultType.Success,
             int instanceKey = Qpl.DefaultInstanceKey, long timestampMs = Qpl.AutoSetTimestampMs)
         {
@@ -11607,6 +12789,186 @@ public static partial class OVRPlugin
 #endif
         }
     }
+
+    public static class UnifiedConsent
+    {
+        private const int ToolId = 1;
+
+        public static Result SaveUnifiedConsent(bool consentValue)
+        {
+#if OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
+            return Result.Failure_Unsupported;
+#else
+            if (version < OVRP_1_106_0.version) return Result.Failure_Unsupported;
+
+            return OVRP_1_106_0.ovrp_SaveUnifiedConsent(ToolId, consentValue ? Bool.True : Bool.False);
+#endif
+        }
+
+        public static Result SaveUnifiedConsentWithOlderVersion(bool consentValue, int consentVersion)
+        {
+#if OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
+            return Result.Failure_Unsupported;
+#else
+            if (version < OVRP_1_106_0.version) return Result.Failure_Unsupported;
+
+            return OVRP_1_106_0.ovrp_SaveUnifiedConsentWithOlderVersion(ToolId, consentValue ? Bool.True : Bool.False, consentVersion);
+#endif
+        }
+
+        public static bool? GetUnifiedConsent()
+        {
+#if OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
+            return false;
+#else
+            if (version < OVRP_1_106_0.version) return false;
+
+            return OVRP_1_106_0.ovrp_GetUnifiedConsent(ToolId) switch {
+                OptionalBool.True => true,
+                OptionalBool.False => false,
+                _ => null
+            };
+#endif
+        }
+
+        public static string GetConsentTitle()
+        {
+#if OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
+            return "";
+#else
+            if (version < OVRP_1_106_0.version) return "";
+
+            IntPtr textPtr = Marshal.AllocHGlobal(sizeof(byte) * OVRP_1_106_0.OVRP_CONSENT_TITLE_MAX_LENGTH);
+            Result result = OVRP_1_106_0.ovrp_GetConsentTitle(textPtr);
+
+            if (result != Result.Success)
+            {
+                Marshal.FreeHGlobal(textPtr);
+                return "";
+            }
+
+            string title = Marshal.PtrToStringAnsi(textPtr);
+            Marshal.FreeHGlobal(textPtr);
+            return title;
+#endif
+        }
+
+        public static string GetConsentMarkdownText()
+        {
+#if OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
+            return "";
+#else
+            if (version < OVRP_1_106_0.version) return "";
+
+            IntPtr textPtr = Marshal.AllocHGlobal(sizeof(byte) * OVRP_1_106_0.OVRP_CONSENT_TEXT_MAX_LENGTH);
+            Result result = OVRP_1_106_0.ovrp_GetConsentMarkdownText(textPtr);
+
+            if (result != Result.Success)
+            {
+                Marshal.FreeHGlobal(textPtr);
+                return "";
+            }
+
+            string consentText = Marshal.PtrToStringAnsi(textPtr);
+            Marshal.FreeHGlobal(textPtr);
+            return consentText;
+#endif
+        }
+
+        public static string GetConsentNotificationMarkdownText()
+        {
+#if OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
+            return "";
+#else
+
+            if (version < OVRP_1_106_0.version) return "";
+
+            IntPtr textPtr = Marshal.AllocHGlobal(sizeof(byte) * OVRP_1_106_0.OVRP_CONSENT_NOTIFICATION_MAX_LENGTH);
+            string settingsPath = "Edit > Preferences > Meta XR";
+            IntPtr settingsPathPtr = Marshal.StringToHGlobalAnsi(settingsPath);
+            Result result = OVRP_1_106_0.ovrp_GetConsentNotificationMarkdownText(settingsPathPtr, textPtr);
+
+            if (result != Result.Success)
+            {
+                Marshal.FreeHGlobal(textPtr);
+                return "";
+            }
+
+            string consentNotification = Marshal.PtrToStringAnsi(textPtr);
+            Marshal.FreeHGlobal(textPtr);
+            Marshal.FreeHGlobal(settingsPathPtr);
+            return consentNotification;
+#endif
+        }
+
+        public static string GetConsentSettingsChangeText()
+        {
+#if OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
+            return "";
+#else
+
+            if (version < OVRP_1_106_0.version) return "";
+
+            IntPtr textPtr = Marshal.AllocHGlobal(sizeof(byte) * OVRP_1_106_0.OVRP_CONSENT_SETTINGS_CHANGE_MAX_LENGTH);
+            Result result = OVRP_1_106_0.ovrp_GetConsentSettingsChangeText(textPtr);
+
+            if (result != Result.Success)
+            {
+                Marshal.FreeHGlobal(textPtr);
+                return "";
+            }
+
+            string consentSettingsChange = Marshal.PtrToStringAnsi(textPtr);
+            Marshal.FreeHGlobal(textPtr);
+            return consentSettingsChange;
+#endif
+        }
+
+        public static bool ShouldShowTelemetryConsentWindow()
+        {
+#if OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
+            return false;
+#else
+            if (version < OVRP_1_106_0.version) return false;
+
+            return OVRP_1_106_0.ovrp_ShouldShowTelemetryConsentWindow(ToolId) == Bool.True;
+#endif
+        }
+
+        public static bool IsConsentSettingsChangeEnabled()
+        {
+#if OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
+            return true;
+#else
+            if (version < OVRP_1_106_0.version) return true;
+
+            return OVRP_1_106_0.ovrp_IsConsentSettingsChangeEnabled(ToolId) == Bool.True;
+#endif
+        }
+
+        public static bool ShouldShowTelemetryNotification()
+        {
+#if OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
+            return false;
+#else
+            if (version < OVRP_1_106_0.version) return false;
+
+            return OVRP_1_106_0.ovrp_ShouldShowTelemetryNotification(ToolId) == Bool.True;
+#endif
+        }
+
+        public static Result SetNotificationShown()
+        {
+#if OVRPLUGIN_QPL_UNSUPPORTED_PLATFORM
+            return Result.Failure_Unsupported;
+#else
+            if (version < OVRP_1_106_0.version) return Result.Failure_Unsupported;
+
+            return OVRP_1_106_0.ovrp_SetNotificationShown(ToolId);
+#endif
+        }
+    }
+
 
     private const string pluginName = "OVRPlugin";
     private static System.Version _versionZero = new System.Version(0, 0, 0);
@@ -12099,7 +13461,7 @@ public static partial class OVRPlugin
     {
         public static readonly System.Version version = new System.Version(1, 17, 0);
 
-#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || OVRPLUGIN_EDITOR_MOCK_ENABLED
+#if UNITY_EDITOR_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_WIN || OVRPLUGIN_EDITOR_MOCK_ENABLED
         [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
         public static extern Result ovrp_GetExternalCameraPose(CameraDevice camera, out Posef cameraPose);
 
@@ -12459,6 +13821,9 @@ public static partial class OVRPlugin
 
         [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
         public static extern Result ovrp_GetLocalTrackingSpaceRecenterCount(ref int recenterCount);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetPredictedDisplayTime(int frameIndex, ref double predictedDisplayTime);
     }
 
     private static class OVRP_1_45_0
@@ -12780,19 +14145,6 @@ public static partial class OVRPlugin
         [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
         public static extern Result ovrp_SetInsightPassthroughKeyboardHandsIntensity(int layerId,
             InsightPassthroughKeyboardHandsIntensity intensity);
-
-        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
-        public static extern Result ovrp_StartKeyboardTracking(UInt64 trackedKeyboardId);
-
-        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
-        public static extern Result ovrp_StopKeyboardTracking();
-
-        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
-        public static extern Result ovrp_GetSystemKeyboardDescription(TrackedKeyboardQueryFlags keyboardQueryFlags,
-            out KeyboardDescription keyboardDescription);
-
-        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
-        public static extern Result ovrp_GetKeyboardState(Step stepId, int frameIndex, out KeyboardState keyboardState);
     }
 
     private static class OVRP_1_69_0
@@ -13087,6 +14439,7 @@ public static partial class OVRPlugin
 
         [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
         public static extern Result ovrp_GetControllerSampleRateHz(Controller controller, out float sampleRateHz);
+
     }
 
     private static class OVRP_1_79_0
@@ -13232,7 +14585,6 @@ public static partial class OVRPlugin
         public static readonly System.Version version = new System.Version(1, 86, 0);
 
 
-
         [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
         public static extern Result ovrp_SetControllerDrivenHandPoses(Bool controllerDrivenHandPoses);
 
@@ -13254,7 +14606,6 @@ public static partial class OVRPlugin
 
         [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
         public static extern Result ovrp_GetControllerIsInHand(Step stepId, Node nodeId, ref Bool isInHand);
-
     }
 
     private static class OVRP_1_87_0
@@ -13297,7 +14648,6 @@ public static partial class OVRPlugin
     private static class OVRP_1_91_0
     {
         public static readonly System.Version version = new System.Version(1, 91, 0);
-
 
     }
 
@@ -13346,9 +14696,7 @@ public static partial class OVRPlugin
         public static extern Result ovrp_SetWideMotionModeHandPoses(Bool wideMotionModeHandPoses);
 
         [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
-        public static extern Result ovrp_IsSetWideMotionModeHandPosesEnabled(ref Bool enabled);
-
-
+        public static extern Result ovrp_IsWideMotionModeHandPosesEnabled(ref Bool enabled);
 
 
     }
@@ -13363,11 +14711,17 @@ public static partial class OVRPlugin
     {
         public static readonly System.Version version = new System.Version(1, 95, 0);
 
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetActionStateBoolean(string path, ref Bool value);
 
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetActionStateFloat(string path, ref float value);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetActionStatePose(string path, ref Posef value);
 
         [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
         public static extern Result ovrp_SetDeveloperTelemetryConsent(Bool consent);
-
     }
 
     private static class OVRP_1_96_0
@@ -13401,8 +14755,344 @@ public static partial class OVRPlugin
         [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
         public static extern unsafe Result ovrp_EraseSpaces(UInt32 spaceCount, UInt64* spaces, UInt32 uuidCount,
             Guid* uuids, out UInt64 requestId);
+    }
+
+    private static class OVRP_1_98_0
+    {
+        public static readonly System.Version version = new System.Version(1, 98, 0);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_RequestBoundaryVisibility(BoundaryVisibility boundaryVisibility);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetBoundaryVisibility(out BoundaryVisibility boundaryVisibility);
+
+    }
+
+    private static class OVRP_1_99_0
+    {
+        public static readonly System.Version version = new System.Version(1, 99, 0);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetTrackingPoseEnabledForInvisibleSession(out Bool trackingPoseEnabled);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_SetTrackingPoseEnabledForInvisibleSession(Bool trackingPoseEnabled);
+    }
+
+    private static class OVRP_1_100_0
+    {
+        public static readonly System.Version version = new System.Version(1, 100, 0);
 
 
+
+
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetCurrentInteractionProfileName(Hand hand, IntPtr interactionProfile);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetActionStatePose2(string path, Hand hand, ref Posef value);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_TriggerVibrationAction(string actionName, Hand hand, float duration, float amplitude);
+    }
+
+    private static class OVRP_1_101_0
+    {
+        public static readonly System.Version version = new System.Version(1, 101, 0);
+
+    }
+
+    private static class OVRP_1_102_0
+    {
+        public static readonly System.Version version = new System.Version(1, 102, 0);
+
+    }
+
+    private static class OVRP_1_103_0
+    {
+        public static readonly System.Version version = new System.Version(1, 103, 0);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_SetHandSkeletonVersion(OVRHandSkeletonVersion handSkeletonVersion);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetHandState3(Step stepId, int frameIndex, Hand hand, out HandState3Internal handState);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_PollFuture(ulong future, out FutureState state);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_CancelFuture(ulong future);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_StartColocationAdvertisement(
+            in ColocationSessionStartAdvertisementInfo info, out UInt64 requestId);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_StopColocationAdvertisement(out UInt64 requestId);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_StartColocationDiscovery(out UInt64 requestId);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_StopColocationDiscovery(out UInt64 requestId);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_ShareSpaces2(in ShareSpacesInfo info, out UInt64 requestId);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_QuerySpaces2(ref SpaceQueryInfo2 queryInfo, out UInt64 requestId);
+
+    }
+
+    private static class OVRP_1_104_0
+    {
+        public static readonly System.Version version = new System.Version(1, 104, 0);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetOpenXRInstanceProcAddrFunc(ref IntPtr func);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_RegisterOpenXREventHandler(OpenXREventDelegateType eventHandler, IntPtr context);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_UnregisterOpenXREventHandler(OpenXREventDelegateType eventHandler);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetFaceVisemesState(Step stepId, int frameIndex, out FaceVisemesStateInternal faceVisemesState);
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetFaceTrackingVisemesSupported(out Bool faceTrackingVisemesSupported);
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_SetFaceTrackingVisemesEnabled(Bool enabled);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_CreateDynamicObjectTracker(out ulong tracker);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_DestroyDynamicObjectTracker(ulong tracker);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_SetDynamicObjectTrackedClasses(ulong tracker, in DynamicObjectTrackedClassesSetInfo setInfo);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetSpaceDynamicObjectData(ref UInt64 space, out DynamicObjectData data);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetDynamicObjectTrackerSupported(out Bool value);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetDynamicObjectKeyboardSupported(out Bool value);
+
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_SetExternalLayerDynresEnabled(Bool enabled);
+    }
+
+    private static class OVRP_1_105_0
+    {
+        public static readonly System.Version version = new System.Version(1, 105, 0);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_QplMarkerStartForJoin(int markerId, string joinId, Bool cancelMarkerIfAppBackgrounded, int instanceKey,
+            long timestampMs);
+    }
+
+    private static class OVRP_1_106_0
+    {
+        public const int OVRP_CONSENT_TITLE_MAX_LENGTH = 256;
+        public const int OVRP_CONSENT_TEXT_MAX_LENGTH = 2048;
+        public const int OVRP_CONSENT_NOTIFICATION_MAX_LENGTH = 1024;
+
+        public const int OVRP_CONSENT_SETTINGS_CHANGE_MAX_LENGTH = 1024;
+        public static readonly System.Version version = new System.Version(1, 106, 0);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetHandTrackingState(Step stepId, int frameIndex, Hand hand,
+            out HandTrackingStateInternal handState);
+
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_SaveUnifiedConsent(int toolId, Bool consentValue);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_SaveUnifiedConsentWithOlderVersion(int toolId, Bool consentValue, int consentVersion);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern OptionalBool ovrp_GetUnifiedConsent(int toolId);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetConsentTitle(IntPtr title);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetConsentMarkdownText(IntPtr markdownText);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetConsentNotificationMarkdownText(IntPtr consentChangeLocationMarkdown, IntPtr markDownText);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Bool ovrp_ShouldShowTelemetryConsentWindow(int toolId);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Bool ovrp_IsConsentSettingsChangeEnabled(int toolId);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Bool ovrp_ShouldShowTelemetryNotification(int toolId);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_SendMicrogestureHint();
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_SetNotificationShown(int tool);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetConsentSettingsChangeText(IntPtr consentSettingsChangeText);
+
+
+    }
+
+    private static class OVRP_1_107_0
+    {
+        public static readonly System.Version version = new System.Version(1, 107, 0);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetAppSpace(ref UInt64 appSpace);
+
+    }
+
+    private static class OVRP_1_108_0
+    {
+        public static readonly System.Version version = new System.Version(1, 108, 0);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern void ovrp_UnityOpenXR_OnAppSpaceChange2(UInt64 xrSpace, int spaceFlags);
+    }
+
+    private static class OVRP_1_109_0
+    {
+        public static readonly System.Version version = new System.Version(1, 109, 0);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_GetStationaryReferenceSpaceId(out Guid generationId);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern Result ovrp_SendUnifiedEvent(
+            Bool isEssential,
+            string productType,
+            string eventName,
+            string event_metadata_json,
+            string project_name,
+            string event_entrypoint,
+            string project_guid,
+            string event_type,
+            string event_target,
+            string error_msg,
+            string is_internal);
+
+        [DllImport(pluginName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern void ovrp_AllowVisibilityMask(Bool enabled);
+    }
+
+    private static class OVRP_1_110_0
+    {
+        public static readonly System.Version version = new System.Version(1, 110, 0);
+
+    }
+
+    private static class OVRP_1_111_0
+    {
+        public static readonly System.Version version = new System.Version(1, 111, 0);
+    }
+
+    private static class OVRP_1_112_0
+    {
+        public static readonly System.Version version = new System.Version(1, 112, 0);
+    }
+
+    private static class OVRP_1_113_0
+    {
+        public static readonly System.Version version = new System.Version(1, 113, 0);
+    }
+
+    private static class OVRP_1_114_0
+    {
+        public static readonly System.Version version = new System.Version(1, 114, 0);
+    }
+
+    private static class OVRP_1_115_0
+    {
+        public static readonly System.Version version = new System.Version(1, 115, 0);
+    }
+
+    private static class OVRP_1_116_0
+    {
+        public static readonly System.Version version = new System.Version(1, 116, 0);
+    }
+
+    private static class OVRP_1_117_0
+    {
+        public static readonly System.Version version = new System.Version(1, 117, 0);
+    }
+
+    private static class OVRP_1_118_0
+    {
+        public static readonly System.Version version = new System.Version(1, 118, 0);
+    }
+
+    private static class OVRP_1_119_0
+    {
+        public static readonly System.Version version = new System.Version(1, 119, 0);
+    }
+
+    private static class OVRP_1_120_0
+    {
+        public static readonly System.Version version = new System.Version(1, 120, 0);
+    }
+
+    private static class OVRP_1_121_0
+    {
+        public static readonly System.Version version = new System.Version(1, 121, 0);
+    }
+
+    private static class OVRP_1_122_0
+    {
+        public static readonly System.Version version = new System.Version(1, 122, 0);
+    }
+
+    private static class OVRP_1_123_0
+    {
+        public static readonly System.Version version = new System.Version(1, 123, 0);
+    }
+
+    private static class OVRP_1_124_0
+    {
+        public static readonly System.Version version = new System.Version(1, 124, 0);
+    }
+
+    private static class OVRP_1_125_0
+    {
+        public static readonly System.Version version = new System.Version(1, 125, 0);
+    }
+
+    private static class OVRP_1_126_0
+    {
+        public static readonly System.Version version = new System.Version(1, 126, 0);
+    }
+
+    private static class OVRP_1_127_0
+    {
+        public static readonly System.Version version = new System.Version(1, 127, 0);
+    }
+
+    private static class OVRP_1_128_0
+    {
+        public static readonly System.Version version = new System.Version(1, 128, 0);
+    }
+
+    private static class OVRP_1_129_0
+    {
+        public static readonly System.Version version = new System.Version(1, 129, 0);
     }
 
 }

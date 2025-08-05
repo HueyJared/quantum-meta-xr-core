@@ -21,13 +21,56 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using static OVRPlugin;
+using UnityEngine;
 
 public partial struct OVRAnchor
 {
     /// <summary>
-    /// Options for <see cref="FetchAnchorsAsync"/>
+    /// Options for <see cref="FetchAnchorsAsync(List{OVRAnchor},FetchOptions,Action{List{OVRAnchor}, int})"/>.
     /// </summary>
+    /// <remarks>
+    /// When querying for anchors (<see cref="OVRAnchor"/>) using `FetchAnchorsAsync`, you must provide
+    /// <see cref="FetchOptions"/> to the query.
+    ///
+    /// These options filter for the anchors you are interested in. If you provide a default-constructed
+    /// <see cref="FetchOptions"/>, the query will return all available anchors. If you provide multiple options, the
+    /// result is the logical AND of those options.
+    ///
+    /// For example, if you specify an array of <see cref="Uuids"/> and a <see cref="SingleComponentType"/>, then
+    /// the result will be anchors that match any of those UUIDs that also support that component type.
+    ///
+    /// Note that the fields prefixed with `Single` are the same as providing an array of length 1. This is useful in
+    /// the common cases of retrieving a single anchor by UUID, or querying for all anchors of a single component
+    /// type, without having to allocate a managed array to hold that single element.
+    ///
+    /// <example>
+    /// For example, these two are equivalent queries:
+    /// <code><![CDATA[
+    /// async void FetchByUuid(Guid uuid) {
+    ///   var options1 = new OVRAnchor.FetchOptions {
+    ///     SingleUuid = uuid
+    ///   };
+    ///
+    ///   var options2 = new OVRAnchor.FetchOptions {
+    ///     Uuids = new Guid[] { uuid }
+    ///   };
+    ///
+    ///   // Both options1 and options2 will perform the same query and return the same result
+    ///   var result1 = await OVRAnchor.FetchAnchorsAsync(new List<OVRAnchor>(), options1);
+    ///   var result2 = await OVRAnchor.FetchAnchorsAsync(new List<OVRAnchor>(), options2);
+    ///
+    ///   Debug.Assert(result1.Status == result2.Status);
+    ///   if (result1.Success)
+    ///   {
+    ///       Debug.Assert(result1.Value.SequenceEqual(result2.Value));
+    ///   }
+    /// }
+    /// ]]></code>
+    /// </example>
+    /// </remarks>
     public struct FetchOptions
     {
         /// <summary>
@@ -85,126 +128,93 @@ public partial struct OVRAnchor
         {
             var telemetryMarker = OVRTelemetry.Start((int)Telemetry.MarkerId.DiscoverSpaces);
 
-            int Count<T>(T? value) where T : struct => value.HasValue ? 1 : 0;
-            int CountRef<T>(T value) where T : class => value != null ? 1 : 0;
+            // Stores the filters
+            using var filterStorage = new OVRNativeList<FilterUnion>(Allocator.Temp);
 
-            var componentTypesCollection = ComponentTypes.ToNonAlloc();
-            var uuidsCollection = Uuids.ToNonAlloc();
-            var uuidCount = uuidsCollection.GetCount();
-            var totalComponentTypeCount = CountRef(SingleComponentType) + componentTypesCollection.GetCount();
+            // Pointers to the filters in filterStorage
+            using var filters = new OVRNativeList<IntPtr>(Allocator.Temp);
 
-            var filterCount =
-                Count(SingleUuid) +
-                CountRef(Uuids) +
-                totalComponentTypeCount;
-
-            SpaceComponentType GetSpaceComponentType(Type type)
-            {
-                if (type == null)
-                    throw new ArgumentNullException(nameof(type));
-
-                if (!_typeMap.TryGetValue(type, out var componentType))
-                    throw new ArgumentException(
-                    $"{type.FullName} is not a supported anchor component type (IOVRAnchorComponent).", nameof(type));
-
-                return componentType;
-            }
-
-            var filters = stackalloc FilterUnion*[filterCount];
-            var filterStorage = stackalloc FilterUnion[filterCount];
-            var spaceComponentTypes = stackalloc long[totalComponentTypeCount];
-            var spaceComponentTypeIndex = 0;
-
-            for (var i = 0; i < filterCount; i++)
-            {
-                filters[i] = filterStorage + i;
-            }
-
-            var filterIndex = 0;
-
+            using var spaceComponentTypes = OVRNativeList.WithSuggestedCapacityFrom(ComponentTypes).AllocateEmpty<long>(Allocator.Temp);
             if (SingleComponentType != null)
             {
                 var spaceComponentType = GetSpaceComponentType(SingleComponentType);
-                spaceComponentTypes[spaceComponentTypeIndex++] = (long)spaceComponentType;
+                spaceComponentTypes.Add((long)spaceComponentType);
 
-                *(SpaceDiscoveryFilterInfoComponents*)(filterStorage + filterIndex++) = new SpaceDiscoveryFilterInfoComponents
+                filterStorage.Add(new FilterUnion
                 {
-                    Type = SpaceDiscoveryFilterType.Component,
-                    Component = spaceComponentType,
-                };
-            }
-
-            if (ComponentTypes != null)
-            {
-                foreach (var componentType in componentTypesCollection)
-                {
-                    var spaceComponentType = GetSpaceComponentType(componentType);
-                    spaceComponentTypes[spaceComponentTypeIndex++] = (long)spaceComponentType;
-
-                    *(SpaceDiscoveryFilterInfoComponents*)(filterStorage + filterIndex++) = new SpaceDiscoveryFilterInfoComponents
+                    ComponentFilter = new SpaceDiscoveryFilterInfoComponents
                     {
                         Type = SpaceDiscoveryFilterType.Component,
                         Component = spaceComponentType,
-                    };
-                }
+                    }
+                });
             }
 
-            telemetryMarker.AddAnnotation(Telemetry.Annotation.ComponentTypes, spaceComponentTypes, spaceComponentTypeIndex);
-
-            var totalUuidCount = uuidCount;
-            Guid singleUuid;
-            if (SingleUuid != null)
+            foreach (var componentType in ComponentTypes.ToNonAlloc())
             {
-                totalUuidCount++;
-                singleUuid = SingleUuid.Value;
-                *(SpaceDiscoveryFilterInfoIds*)(filterStorage + filterIndex++) = new SpaceDiscoveryFilterInfoIds
+                var spaceComponentType = GetSpaceComponentType(componentType);
+                spaceComponentTypes.Add((long)spaceComponentType);
+
+                filterStorage.Add(new FilterUnion
                 {
-                    Type = SpaceDiscoveryFilterType.Ids,
-                    Ids = &singleUuid,
-                    NumIds = 1,
-                };
+                    ComponentFilter = new SpaceDiscoveryFilterInfoComponents
+                    {
+                        Type = SpaceDiscoveryFilterType.Component,
+                        Component = spaceComponentType,
+                    }
+                });
+            }
+            telemetryMarker.AddAnnotation(Telemetry.Annotation.ComponentTypes, spaceComponentTypes.Data,
+                spaceComponentTypes.Count);
+
+            using var uuids = Uuids.ToNativeList(Allocator.Temp);
+            if (SingleUuid.HasValue)
+            {
+                uuids.Add(SingleUuid.Value);
             }
 
-            telemetryMarker.AddAnnotation(Telemetry.Annotation.UuidCount, totalUuidCount);
-
-            var uuids = stackalloc Guid[uuidCount];
-            uuidsCollection.CopyTo(uuids);
-            if (Uuids != null)
+            if (SingleUuid != null || Uuids != null)
             {
-                *(SpaceDiscoveryFilterInfoIds*)(filterStorage + filterIndex++) = new SpaceDiscoveryFilterInfoIds
+                filterStorage.Add(new FilterUnion
                 {
-                    Type = SpaceDiscoveryFilterType.Ids,
-                    Ids = uuids,
-                    NumIds = uuidCount,
-                };
+                    IdFilter = new SpaceDiscoveryFilterInfoIds
+                    {
+                        Type = SpaceDiscoveryFilterType.Ids,
+                        Ids = uuids.Data,
+                        NumIds = uuids.Count,
+                    }
+                });
             }
+            telemetryMarker.AddAnnotation(Telemetry.Annotation.UuidCount, uuids.Count);
 
-            var discoveryInfo = new SpaceDiscoveryInfo
+            for (var i = 0; i < filterStorage.Count; i++)
             {
-                NumFilters = (uint)filterCount,
-                Filters = (SpaceDiscoveryFilterInfoHeader**)filters,
-            };
+                filters.Add(new IntPtr(filterStorage.PtrToElementAt(i)));
+            }
+            telemetryMarker.AddAnnotation(Telemetry.Annotation.TotalFilterCount, filters.Count);
 
-            telemetryMarker.AddAnnotation(Telemetry.Annotation.TotalFilterCount, (long)filterCount);
+            var result = OVRPlugin.DiscoverSpaces(new SpaceDiscoveryInfo
+            {
+                NumFilters = (uint)filters.Count,
+                Filters = (SpaceDiscoveryFilterInfoHeader**)filters.Data,
+            }, out requestId);
 
-            var result = OVRPlugin.DiscoverSpaces(in discoveryInfo, out requestId);
             Telemetry.SetSyncResult(telemetryMarker, requestId, result);
             return result;
         }
-    }
 
-    internal static readonly Dictionary<Type, SpaceComponentType> _typeMap = new()
-    {
-        { typeof(OVRLocatable), SpaceComponentType.Locatable },
-        { typeof(OVRStorable), SpaceComponentType.Storable },
-        { typeof(OVRSharable), SpaceComponentType.Sharable },
-        { typeof(OVRBounded2D), SpaceComponentType.Bounded2D },
-        { typeof(OVRBounded3D), SpaceComponentType.Bounded3D },
-        { typeof(OVRSemanticLabels), SpaceComponentType.SemanticLabels },
-        { typeof(OVRRoomLayout), SpaceComponentType.RoomLayout },
-        { typeof(OVRAnchorContainer), SpaceComponentType.SpaceContainer },
-        { typeof(OVRTriangleMesh), SpaceComponentType.TriangleMesh },
-    };
+        private static SpaceComponentType GetSpaceComponentType(Type type)
+        {
+            if (type == null)
+                throw new ArgumentNullException(nameof(type));
+
+            if (!_typeMap.TryGetValue(type, out var componentType))
+                throw new ArgumentException(
+                    $"{type.FullName} is not a supported anchor component type (IOVRAnchorComponent).", nameof(type));
+
+            return componentType;
+        }
+    }
 
     [StructLayout(LayoutKind.Explicit)]
     internal struct FilterUnion

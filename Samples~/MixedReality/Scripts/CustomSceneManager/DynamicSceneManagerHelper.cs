@@ -21,6 +21,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Meta.XR.Samples;
 using UnityEngine;
 
 // This namespace contains helper classes for the DynamicSceneManager.
@@ -30,6 +31,7 @@ namespace DynamicSceneManagerHelper
     /// A class that holds a list of anchors, along with data that
     /// can be used to identify when a change has occured.
     /// </summary>
+    [MetaCodeSample("CoreSDK-MixedReality")]
     class SceneSnapshot
     {
         public class Data
@@ -153,7 +155,7 @@ namespace DynamicSceneManagerHelper
     /// </summary>
     class UnityObjectUpdater
     {
-        public async Task<GameObject> CreateUnityObject(OVRAnchor anchor, GameObject parent)
+        public async Task<GameObject> CreateUnityObject(OVRAnchor anchor, GameObject parent, Transform trackingSpace, Material material)
         {
             // if this is a room, we only need to make a GameObject
             if (anchor.TryGetComponent(out OVRRoomLayout _))
@@ -178,7 +180,7 @@ namespace DynamicSceneManagerHelper
                 gameObject.transform.SetParent(parent.transform);
 
             // set location and create objects for 2D, 3D, triangle mesh
-            var helper = new SceneManagerHelper(gameObject);
+            var helper = new SceneManagerHelper(gameObject, trackingSpace, material);
             helper.SetLocation(locatable);
 
             if (anchor.TryGetComponent(out OVRBounded2D b2d) && b2d.IsEnabled)
@@ -190,9 +192,9 @@ namespace DynamicSceneManagerHelper
             return gameObject;
         }
 
-        public void UpdateUnityObject(OVRAnchor anchor, GameObject gameObject)
+        public void UpdateUnityObject(OVRAnchor anchor, GameObject gameObject, Transform trackingSpace, Material material)
         {
-            var helper = new SceneManagerHelper(gameObject);
+            var helper = new SceneManagerHelper(gameObject, trackingSpace, material);
             if (anchor.TryGetComponent(out OVRLocatable locatable))
                 helper.SetLocation(locatable);
             if (anchor.TryGetComponent(out OVRBounded2D b2d) && b2d.IsEnabled)

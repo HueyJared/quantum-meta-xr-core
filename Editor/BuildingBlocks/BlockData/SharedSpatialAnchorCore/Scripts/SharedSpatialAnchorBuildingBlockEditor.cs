@@ -18,76 +18,34 @@
  * limitations under the License.
  */
 
-using System;
-using Meta.XR.Editor.Tags;
-using Meta.XR.Editor.UserInterface;
+using Meta.XR.Editor.Id;
 using UnityEditor;
-using UnityEngine;
-using Meta.XR.GuidedSetups.Editor;
-
-#if USING_META_XR_PLATFORM_SDK
-using Oculus.Platform;
-#endif // USING_META_XR_PLATFORM_SDK
+using Meta.XR.Guides.Editor;
 
 namespace Meta.XR.BuildingBlocks.Editor
 {
     [CustomEditor(typeof(SharedSpatialAnchorCoreBuildingBlock))]
     public class SharedSpatialAnchorBuildingBlockEditor : BuildingBlockEditor
     {
+#if USING_META_XR_PLATFORM_SDK
+        private MetaAccountSetupGuide _metaAccountSetupGuide;
+        private MetaAccountSetupGuide MetaAccountSetupGuide => _metaAccountSetupGuide ??= new MetaAccountSetupGuide();
+#endif // USING_META_XR_PLATFORM_SDK
+
         protected override void ShowAdditionals()
         {
-            EditorGUILayout.BeginVertical(Styles.GUIStyles.ErrorHelpBox);
-            DrawMessageWithIcon(Styles.Contents.InfoIcon, "A Meta Quest AppID is required to use Shared Spatial Anchor.");
+            base.ShowAdditionals();
+
+            var block = target as BuildingBlock;
+            if (block != null && !block.BlockId.Equals(BlockDataIds.SharedSpatialAnchorCore))
+                return;
+
+            DrawAppIdRequirementInfo("Shared Spatial Anchor", () =>
+            {
 #if USING_META_XR_PLATFORM_SDK
-            if (HasAppId())
-            {
-                var appId = "";
-#if UNITY_ANDROID
-                appId = PlatformSettings.MobileAppID;
-#else // UNITY_ANDROID
-                appId = PlatformSettings.AppID;
-#endif // UNITY_ANDROID
-                DrawMessageWithIcon(Styles.Contents.SuccessIcon, $"AppID found in Platform Settings: {appId}");
-            }
-            else
-            {
-                DrawMessageWithIcon(Styles.Contents.ErrorIcon, "AppID is missing. Use <color=#66aaff>Meta Account Setup Guide</color> to configure your project");
-            }
-
-            EditorGUILayout.Space();
-            DrawButtons();
-#else // USING_META_XR_PLATFORM_SDK
-            DrawMessageWithIcon(Styles.Contents.ErrorIcon, "Meta Platform SDK is missing.");
-            EditorGUILayout.Space();
-
+                MetaAccountSetupGuide.ShowWindow(Origins.Component, true);
 #endif // USING_META_XR_PLATFORM_SDK
-            EditorGUILayout.EndVertical();
+            });
         }
-
-#if USING_META_XR_PLATFORM_SDK
-        private void DrawButtons()
-        {
-            EditorGUILayout.BeginVertical();
-            if (GUILayout.Button("Open Meta Account Setup Guide"))
-            {
-                GuidedSetupAccount.ShowWindow(GuidedSetups.Editor.Utils.TriggerSource.Inspector);
-            }
-
-            if (GUILayout.Button("Open Platform Settings"))
-            {
-                EditorApplication.ExecuteMenuItem("Oculus/Platform/Edit Settings");
-            }
-            EditorGUILayout.EndVertical();
-        }
-
-        internal static bool HasAppId()
-        {
-#if UNITY_ANDROID
-            return !String.IsNullOrEmpty(PlatformSettings.MobileAppID);
-#else
-            return !String.IsNullOrEmpty(PlatformSettings.AppID);
-#endif
-        }
-#endif // USING_META_XR_PLATFORM_SDK
     }
 }

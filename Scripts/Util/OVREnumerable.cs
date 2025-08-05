@@ -18,53 +18,78 @@
  * limitations under the License.
  */
 
+using JetBrains.Annotations;
+
 using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+
 using Unity.Collections;
 
 /// <summary>
-/// Allows you to enumerate an IEnumerable in a non allocating way, if possible.
+/// (Internal) Allows you to enumerate an IEnumerable in a non allocating way, if possible.
 /// </summary>
 /// <typeparam name="T">The type of item contained by the collection.</typeparam>
 /// <seealso cref="OVRExtensions.ToNonAlloc{T}"/>
 internal readonly struct OVREnumerable<T> : IEnumerable<T>
 {
-    readonly IEnumerable<T> _enumerable;
+    private readonly IEnumerable<T> _enumerable;
 
+    /// <summary>This is an internal member.</summary>
     public OVREnumerable(IEnumerable<T> enumerable) => _enumerable = enumerable;
 
-    public Enumerator GetEnumerator() => new Enumerator(_enumerable);
+    /// <summary>This is an internal member.</summary>
+    public Enumerator GetEnumerator() => new(_enumerable);
 
+    /// <summary>This is an internal member.</summary>
     IEnumerator<T> IEnumerable<T>.GetEnumerator() => GetEnumerator();
 
+    /// <summary>This is an internal member.</summary>
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
-    public int GetCount()
+    // If the count can be determined without enumerating the collection, sets count and returns True.
+    // Otherwise, returns False.
+    /// <summary>This is an internal member.</summary>
+    public bool TryGetCount(out int count)
     {
-        switch (_enumerable)
-        {
-            case null: return 0;
-            case List<T> list: return list.Count;
-            case IReadOnlyList<T> readOnlyList: return readOnlyList.Count;
-            case HashSet<T> hashSet: return hashSet.Count;
-            case Queue<T> queue: return queue.Count;
-            default:
-            {
-                var count = 0;
-                foreach (var item in _enumerable)
-                {
-                    count++;
-                }
-                return count;
-            }
-        }
+        var ncount = Count;
+        count = ncount ?? 0;
+        return ncount.HasValue;
     }
 
+    // Returns the count if it can do so without enumerating the collection, otherwise null.
+    /// <summary>This is an internal member.</summary>
+    public int? Count => _enumerable switch
+    {
+        null => 0,
+        ICollection c => c.Count,
+        ICollection<T> c => c.Count,
+        IReadOnlyCollection<T> c => c.Count,
+        _ => null,
+    };
+
+    /// <summary>This is an internal member.</summary>
+    [Obsolete("This method may enumerate the collection. Consider " + nameof(Count) + " or " +
+              nameof(TryGetCount) + " instead.")]
+    public int GetCount()
+    {
+        if (!TryGetCount(out var count))
+        {
+            count = 0;
+            foreach (var item in _enumerable)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    /// <summary>This is an internal type.</summary>
     public struct Enumerator : IEnumerator<T>
     {
-        enum CollectionType
+        private enum CollectionType
         {
             None,
             ReadOnlyList,
@@ -74,15 +99,16 @@ internal readonly struct OVREnumerable<T> : IEnumerable<T>
             Enumerable,
         }
 
-        int _listIndex;
-        readonly CollectionType _type;
-        readonly int _listCount;
-        readonly IEnumerator<T> _enumerator;
-        readonly IReadOnlyList<T> _readOnlyList;
-        HashSet<T>.Enumerator _setEnumerator;
-        Queue<T>.Enumerator _queueEnumerator;
-        List<T>.Enumerator _listEnumerator;
+        private int _listIndex;
+        private readonly CollectionType _type;
+        private readonly int _listCount;
+        private readonly IEnumerator<T> _enumerator;
+        private readonly IReadOnlyList<T> _readOnlyList;
+        private HashSet<T>.Enumerator _setEnumerator;
+        private Queue<T>.Enumerator _queueEnumerator;
+        private List<T>.Enumerator _listEnumerator;
 
+        /// <summary>This is an internal member.</summary>
         public Enumerator(IEnumerable<T> enumerable)
         {
             _setEnumerator = default;
@@ -122,6 +148,7 @@ internal readonly struct OVREnumerable<T> : IEnumerable<T>
             }
         }
 
+        /// <summary>This is an internal member.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool MoveNext() => _type switch
         {
@@ -134,12 +161,13 @@ internal readonly struct OVREnumerable<T> : IEnumerable<T>
             _ => throw new InvalidOperationException($"Unsupported collection type {_type}.")
         };
 
-        bool MoveNextReadOnlyList()
+        private bool MoveNextReadOnlyList()
         {
             ValidateAndThrow();
             return ++_listIndex < _listCount;
         }
 
+        /// <summary>This is an internal member.</summary>
         public void Reset()
         {
             switch (_type)
@@ -158,6 +186,7 @@ internal readonly struct OVREnumerable<T> : IEnumerable<T>
             }
         }
 
+        /// <summary>This is an internal member.</summary>
         public T Current
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -172,8 +201,10 @@ internal readonly struct OVREnumerable<T> : IEnumerable<T>
             };
         }
 
+        /// <summary>This is an internal member.</summary>
         object IEnumerator.Current => Current;
 
+        /// <summary>This is an internal member.</summary>
         public void Dispose()
         {
             switch (_type)
@@ -195,6 +226,7 @@ internal readonly struct OVREnumerable<T> : IEnumerable<T>
             }
         }
 
+        /// <summary>This is an internal member.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         void ValidateAndThrow()
         {
@@ -237,7 +269,7 @@ static partial class OVRExtensions
     /// <param name="enumerable">The collection you wish to enumerate.</param>
     /// <typeparam name="T">The type of item in the collection.</typeparam>
     /// <returns>Returns a non-allocating enumerable.</returns>
-    internal static OVREnumerable<T> ToNonAlloc<T>(this IEnumerable<T> enumerable) => new OVREnumerable<T>(enumerable);
+    internal static OVREnumerable<T> ToNonAlloc<T>([NoEnumeration] this IEnumerable<T> enumerable) => new(enumerable);
 
     /// <summary>
     /// Copies a collection to a `NativeArray`.
@@ -374,6 +406,7 @@ static partial class OVRExtensions
 
 internal static class OVREnumerable
 {
+    /// <summary>This is an internal member.</summary>
     public static unsafe int CopyTo<T>(this OVREnumerable<T> enumerable, T* memory) where T : unmanaged
     {
         var count = 0;

@@ -21,12 +21,15 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Meta.XR.Util;
+using System.Threading.Tasks;
+using Unity.Collections;
 #if DEVELOPMENT_BUILD || UNITY_EDITOR
 #pragma warning disable OVR004
 using System.Linq;
 #pragma warning restore
 #endif
-using Unity.Collections;
 using UnityEngine;
 using Debug = UnityEngine.Debug;
 
@@ -34,29 +37,76 @@ using Debug = UnityEngine.Debug;
 /// Represents a spatial anchor.
 /// </summary>
 /// <remarks>
+/// A spatial anchor tracks a real-world pose and provides world-locking capability for virtual content. Read more at
+/// [Spatial Anchor Overview](https://developer.oculus.com/documentation/unity/unity-spatial-anchors-persist-content/#ovrspatialanchor-component).
+///
 /// This component can be used in two ways: to create a new spatial anchor or to bind to an existing spatial anchor.
 ///
 /// To create a new spatial anchor, simply add this component to any GameObject. The transform of the GameObject is used
-/// to create a new spatial anchor in the Oculus Runtime. Afterwards, the GameObject's transform will be updated
+/// to create a new spatial anchor in the Meta Quest Runtime. Afterwards, the GameObject's transform will be updated
 /// automatically. The creation operation is asynchronous, and, if it fails, this component will be destroyed.
 ///
 /// To load previously saved anchors and bind them to an <see cref="OVRSpatialAnchor"/>, see
 /// <see cref="LoadUnboundAnchorsAsync(IEnumerable{Guid},List{UnboundAnchor},Action{List{UnboundAnchor},int})"/>.
+///
+/// <example>Example:
+/// <code><![CDATA[
+/// async void CreateSpatialAnchor(GameObject gameObject) {
+///   // Add the component to a GameObject
+///   var anchor = gameObject.AddComponent<OVRSpatialAnchor>();
+///
+///   // Wait for creation+localization
+///   await anchor.WhenLocalizedAsync();
+///
+///   // Anchor is ready to use
+///   Debug.Log($"Anchor created at {anchor.transform.position}");
+/// }
+/// ]]></code></example>
 /// </remarks>
 [DisallowMultipleComponent]
-[HelpURL("https://developer.oculus.com/documentation/unity/unity-colocation-deep-dive/#using-the-alignmentanchormanager-class")]
+[HelpURL("https://developer.oculus.com/documentation/unity/unity-spatial-anchors-persist-content/#ovrspatialanchor-component")]
+[Feature(Feature.Anchors)]
 public partial class OVRSpatialAnchor : MonoBehaviour
 {
     private bool _startCalled;
 
     private ulong _requestId;
 
+    private bool _creationFailed;
+
+    private event Action<OperationResult> _onLocalize;
+
     internal OVRAnchor _anchor { get; private set; }
 
     /// <summary>
-    /// Event that is dispatched when the localization process finishes.
+    /// Event that is dispatched when the anchor is localized.
     /// </summary>
-    public event Action<OperationResult> OnLocalize;
+    /// <remarks>
+    /// If the anchor is already localized when a subscriber is added, the subscriber is invoked immediately.
+    ///
+    /// Consider <see cref="WhenLocalizedAsync"/> for a more flexible way to await anchor localization.
+    /// </remarks>
+    /// <seealso cref="Localized"/>
+    /// <seealso cref="WhenLocalizedAsync"/>
+    public event Action<OperationResult> OnLocalize
+    {
+        add
+        {
+            if (Created && OVRPlugin.GetSpaceComponentStatus(_anchor.Handle, OVRPlugin.SpaceComponentType.Locatable,
+                    out var isEnabled, out var isPending) && !isPending)
+            {
+                // Since we always try to localize upon creation, if isPending is false, then it means the attempt to
+                // localize has completed, and isEnabled determines whether it was successful.
+                value(isEnabled ? OperationResult.Success : OperationResult.Failure);
+            }
+            else
+            {
+                _onLocalize += value;
+            }
+        }
+
+        remove => _onLocalize -= value;
+    }
 
     /// <summary>
     /// The UUID associated with the spatial anchor.
@@ -68,20 +118,50 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     public Guid Uuid => _anchor.Uuid;
 
     /// <summary>
-    ///  Checks whether the spatial anchor is created.
+    /// Whether the spatial anchor is created.
     /// </summary>
     /// <remarks>
     /// Creation is asynchronous and may take several frames. If creation fails, the component is destroyed.
     /// </remarks>
-    public bool Created => _anchor != OVRAnchor.Null;
+    public bool Created => this && _anchor != OVRAnchor.Null;
 
     /// <summary>
     /// Checks whether the spatial anchor is pending creation.
     /// </summary>
-    public bool PendingCreation => _requestId != 0;
+    public bool PendingCreation => this && _requestId != 0;
 
     /// <summary>
-    /// Checks whether the spatial anchor is localized.
+    /// Creates an async task that completes when <see cref="Created"/> becomes `true`.
+    /// </summary>
+    /// <remarks>
+    /// Anchor creation is asynchronous, and adding this component to a `GameObject` will start the creation operation.
+    /// You can use this async method to `await` the creation from another `async` method.
+    ///
+    /// <example>
+    /// This allows you to write code like this:
+    /// <code><![CDATA[
+    /// async Task<OVRSpatialAnchor> CreateAnchor(GameObject gameObject) {
+    ///   var anchor = gameObject.AddComponent<OVRSpatialAnchor>();
+    ///   await anchor.WhenCreatedAsync();
+    ///   return anchor;
+    /// }
+    /// ]]></code>
+    /// </example>
+    /// </remarks>
+    /// <returns>Returns a task-like object that can be used to track the completion of the creation. If creation succeeds,
+    /// the result of the task is `true`, otherwise `false`.</returns>
+    public async OVRTask<bool> WhenCreatedAsync()
+    {
+        while (this && !Created && !_creationFailed)
+        {
+            await Task.Yield();
+        }
+
+        return this && Created;
+    }
+
+    /// <summary>
+    /// Whether the spatial anchor is localized.
     /// </summary>
     /// <remarks>
     /// When you create a new spatial anchor, it may take a few frames before it is localized. Once localized,
@@ -92,15 +172,60 @@ public partial class OVRSpatialAnchor : MonoBehaviour
                                  out var isEnabled, out _) && isEnabled;
 
     /// <summary>
+    /// Async method that completes when localization completes.
+    /// </summary>
+    /// <remarks>
+    /// Localization occurs automatically, but the process may take some time. After creating a new
+    /// <see cref="OVRSpatialAnchor"/>, you can `await` this method from within another `async` method to pause
+    /// execution until the anchor has been localized.
+    ///
+    /// If the localization operation has already completed, this method returns immediately.
+    ///
+    /// The `bool` result of the returned <see cref="OVRTask"/>&lt;bool&gt; indicates whether localization was successful.
+    ///
+    /// <example>
+    /// To create a new spatial anchor and wait until it is both created and localized, you can use code like this:
+    /// <code><![CDATA[
+    /// async Task<OVRSpatialAnchor> CreateAnchor(GameObject gameObject) {
+    ///   var anchor = gameObject.AddComponent<OVRSpatialAnchor>();
+    ///   await anchor.WhenLocalizedAsync();
+    ///   return anchor; // anchor is localized and ready to use
+    /// }
+    /// ]]></code>
+    /// </example>
+    /// </remarks>
+    /// <returns>Returns a task-like object that can be used to track the completion of the asynchronous localization operation.</returns>
+    public async OVRTask<bool> WhenLocalizedAsync()
+    {
+        if (!await WhenCreatedAsync())
+        {
+            return false;
+        }
+
+        while (OVRPlugin.GetSpaceComponentStatus(_anchor.Handle, OVRPlugin.SpaceComponentType.Locatable,
+                   out var isEnabled, out var changePending))
+        {
+            if (!changePending)
+            {
+                return isEnabled;
+            }
+
+            await Task.Yield();
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Shares the anchor to an <see cref="OVRSpaceUser"/>.
     /// The specified user will be able to download, track, and share specified anchors.
     /// </summary>
     /// <remarks>
-    /// This method is asynchronous; use the returned <see cref="OVRTask{TResult}"/> to be notified of completion.
+    /// This method is asynchronous; use the returned <see cref="OVRTask"/> to be notified of completion.
     /// </remarks>
     /// <param name="user">An Oculus user to share the anchor with.</param>
     /// <returns>
-    /// An <see cref="OVRTask{TResult}"/> with a <see cref="OperationResult"/> type parameter indicating the success of the share operation.
+    /// Returns an <see cref="OVRTask"/>&lt;<see cref="OperationResult"/>&gt; indicating the success of the share operation.
     /// </returns>
     public OVRTask<OperationResult> ShareAsync(OVRSpaceUser user)
     {
@@ -114,12 +239,12 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     /// The specified user will be able to download, track, and share specified anchors.
     /// </summary>
     /// <remarks>
-    /// This method is asynchronous; use the returned <see cref="OVRTask{TResult}"/> to be notified of completion.
+    /// This method is asynchronous; use the returned <see cref="OVRTask"/> to be notified of completion.
     /// </remarks>
     /// <param name="user1">An Oculus user to share the anchor with.</param>
     /// <param name="user2">An Oculus user to share the anchor with.</param>
     /// <returns>
-    /// An <see cref="OVRTask{TResult}"/> with a <see cref="OperationResult"/> type parameter indicating the success of the share operation.
+    /// Returns an <see cref="OVRTask"/>&lt;<see cref="OperationResult"/>&gt; indicating the success of the share operation.
     /// </returns>
     public OVRTask<OperationResult> ShareAsync(OVRSpaceUser user1, OVRSpaceUser user2)
     {
@@ -134,13 +259,13 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     /// The specified user will be able to download, track, and share specified anchors.
     /// </summary>
     /// <remarks>
-    /// This method is asynchronous; use the returned <see cref="OVRTask{TResult}"/> to be notified of completion.
+    /// This method is asynchronous; use the returned <see cref="OVRTask"/> to be notified of completion.
     /// </remarks>
     /// <param name="user1">An Oculus user to share the anchor with.</param>
     /// <param name="user2">An Oculus user to share the anchor with.</param>
     /// <param name="user3">An Oculus user to share the anchor with.</param>
     /// <returns>
-    /// An <see cref="OVRTask{TResult}"/> with a <see cref="OperationResult"/> type parameter indicating the success of the share operation.
+    /// Returns an <see cref="OVRTask"/>&lt;<see cref="OperationResult"/>&gt; indicating the success of the share operation.
     /// </returns>
     public OVRTask<OperationResult> ShareAsync(OVRSpaceUser user1, OVRSpaceUser user2, OVRSpaceUser user3)
     {
@@ -156,14 +281,14 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     /// The specified user will be able to download, track, and share specified anchors.
     /// </summary>
     /// <remarks>
-    /// This method is asynchronous; use the returned <see cref="OVRTask{TResult}"/> to be notified of completion.
+    /// This method is asynchronous; use the returned <see cref="OVRTask"/> to be notified of completion.
     /// </remarks>
     /// <param name="user1">An Oculus user to share the anchor with.</param>
     /// <param name="user2">An Oculus user to share the anchor with.</param>
     /// <param name="user3">An Oculus user to share the anchor with.</param>
     /// <param name="user4">An Oculus user to share the anchor with.</param>
     /// <returns>
-    /// An <see cref="OVRTask{TResult}"/> with a <see cref="OperationResult"/> type parameter indicating the success of the share operation.
+    /// Returns an <see cref="OVRTask"/>&lt;<see cref="OperationResult"/>&gt; indicating the success of the share operation.
     /// </returns>
     public OVRTask<OperationResult> ShareAsync(OVRSpaceUser user1, OVRSpaceUser user2, OVRSpaceUser user3,
         OVRSpaceUser user4)
@@ -181,11 +306,11 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     /// The specified user will be able to download, track, and share specified anchors.
     /// </summary>
     /// <remarks>
-    /// This method is asynchronous; use the returned <see cref="OVRTask{TResult}"/> to be notified of completion.
+    /// This method is asynchronous; use the returned <see cref="OVRTask"/> to be notified of completion.
     /// </remarks>
     /// <param name="users">A collection of Oculus users to share the anchor with.</param>
     /// <returns>
-    /// An <see cref="OVRTask{TResult}"/> with a <see cref="OperationResult"/> type parameter indicating the success of the share operation.
+    /// Returns an <see cref="OVRTask"/>&lt;<see cref="OperationResult"/>&gt; indicating the success of the share operation.
     /// </returns>
     public OVRTask<OperationResult> ShareAsync(IEnumerable<OVRSpaceUser> users)
     {
@@ -195,19 +320,53 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     }
 
     /// <summary>
+    /// Shares this anchor with the group associated with the given UUID.
+    /// </summary>
+    /// <param name="groupUuid">
+    /// A UUID of a group to share the anchors with.
+    /// Anchors shared to this <see cref="groupUuid"/> can be loaded by other clients via
+    /// <see cref="LoadUnboundSharedAnchorsAsync(Guid,List{UnboundAnchor})"/>.
+    /// <br/>
+    /// NOTE: You may arbitrarily generate your own UUIDs (e.g. with <see cref="System.Guid.NewGuid"/>), or you may use
+    /// UUIDs provided by colocation APIs such as in <see cref="OVRColocationSession"/>.
+    /// <seealso cref="OVRColocationSession.StartAdvertisementAsync"/>
+    /// <seealso cref="OVRColocationSession.Data.AdvertisementUuid"/>
+    /// </param>
+    /// <returns>
+    /// Returns an <see cref="OVRResult"/>&lt;<see cref="OVRAnchor.ShareResult"/>&gt; indicating the status of the share
+    /// operation.
+    /// </returns>
+    /// <remarks>
+    /// This method is asynchronous; use the returned <see cref="OVRTask"/> wrapper to be notified of completion.
+    /// <br/><br/>
+    /// The <paramref name="groupUuid"/> parameter can be any valid Guid, which excludes the default value Guid, AKA
+    /// <see cref="Guid.Empty"/>.
+    /// </remarks>
+    public OVRTask<OVRResult<OVRAnchor.ShareResult>> ShareAsync(Guid groupUuid)
+    {
+        ulong handle = _anchor.Handle;
+        unsafe
+        {
+            var handleSpan = new ReadOnlySpan<ulong>(&handle, 1);
+            var groupUuidSpan = new ReadOnlySpan<Guid>(&groupUuid, 1);
+            return OVRAnchor.ShareAsyncInternal(handleSpan, groupUuidSpan);
+        }
+    }
+
+    /// <summary>
     /// Shares a collection of anchors with a collection of users.
     /// </summary>
     /// <remarks>
     /// The <see cref="users"/> will be able to download, localize, and share the specified <see cref="anchors"/>.
     ///
-    /// This method is asynchronous. Use the returned <see cref="OVRTask{TResult}"/> to monitor completion.
+    /// This method is asynchronous. Use the returned <see cref="OVRTask"/> to monitor completion.
     ///
     /// This operation fully succeeds or fails, which means, either all anchors are successfully shared
     /// or the operation fails.
     /// </remarks>
     /// <param name="anchors">The collection of anchors to share.</param>
     /// <param name="users">An array of Oculus users to share these anchors with.</param>
-    /// <returns>A task that can be used to track the completion of the sharing operation.</returns>
+    /// <returns>Returns a task that can be used to track the completion of the sharing operation.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="anchors"/> is `null`.</exception>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="users"/> is `null`.</exception>
     public static OVRTask<OperationResult> ShareAsync(IEnumerable<OVRSpatialAnchor> anchors,
@@ -219,36 +378,129 @@ public partial class OVRSpatialAnchor : MonoBehaviour
         if (users == null)
             throw new ArgumentNullException(nameof(users));
 
-        var anchorCollection = anchors.ToNonAlloc();
-        var userCollection = users.ToNonAlloc();
-
         unsafe
         {
-            var spaces = stackalloc ulong[anchorCollection.GetCount()];
-            uint spaceCount = 0;
-            foreach (var anchor in anchorCollection)
+            using var spaces = new OVRNativeList<ulong>(anchors.ToNonAlloc().Count, Allocator.Temp);
+            foreach (var anchor in anchors.ToNonAlloc())
             {
-                spaces[spaceCount++] = anchor._anchor.Handle;
+                spaces.Add(anchor._anchor.Handle);
             }
 
-            var userHandles = stackalloc ulong[userCollection.GetCount()];
-            uint userCount = 0;
-            foreach (var user in userCollection)
+            using var userHandles = new OVRNativeList<ulong>(users.ToNonAlloc().Count, Allocator.Temp);
+            foreach (var user in users.ToNonAlloc())
             {
-                userHandles[userCount++] = user._handle;
+                userHandles.Add(user._handle);
             }
 
-            var result = OVRPlugin.ShareSpaces(spaces, spaceCount, userHandles, userCount,
-                out var requestId);
+            var result = OVRPlugin.ShareSpaces(spaces, (uint)spaces.Count, userHandles,
+                (uint)userHandles.Count, out var requestId);
 
             Development.LogRequestOrError(requestId, result,
-                $"Sharing {spaceCount} spatial anchors with {userCount} users.",
+                $"Sharing {spaces.Count} spatial anchors with {userHandles.Count} users.",
                 $"xrShareSpacesFB failed with error {result}.");
 
-            return result.IsSuccess()
-                ? OVRTask.FromRequest<OperationResult>(requestId)
-                : OVRTask.FromResult((OperationResult)result);
+            return OVRTask.Build(result, requestId).ToTask<OperationResult>();
         }
+    }
+
+    /// <summary>
+    /// Shares a collection of anchors to a group.
+    /// </summary>
+    /// <param name="anchors">
+    /// The collection of anchors to share.
+    /// These anchors must exist, be localized, and be saved prior to sharing.
+    /// <seealso cref="Localized"/>
+    /// <seealso cref="WhenLocalizedAsync"/>
+    /// <seealso cref="SaveAnchorAsync"/>
+    /// <seealso cref="SaveAnchorsAsync"/>
+    /// </param>
+    /// <param name="groupUuid">
+    /// A UUID of a group to share the anchors with.
+    /// Anchors shared to this <see cref="groupUuid"/> can be loaded by other clients via
+    /// <see cref="LoadUnboundSharedAnchorsAsync(Guid,List{UnboundAnchor})"/>.
+    /// <br/>
+    /// NOTE: You may arbitrarily generate your own UUIDs (e.g. with <see cref="System.Guid.NewGuid"/>), or you may use
+    /// UUIDs provided by colocation APIs such as in <see cref="OVRColocationSession"/>.
+    /// <seealso cref="OVRColocationSession.StartAdvertisementAsync"/>
+    /// <seealso cref="OVRColocationSession.Data.AdvertisementUuid"/>
+    /// </param>
+    /// <returns>
+    /// Returns an <see cref="OVRResult"/>&lt;<see cref="OVRAnchor.ShareResult"/>&gt; indicating the status of the share
+    /// operation.
+    /// </returns>
+    /// <remarks>
+    /// This method is asynchronous; use the returned <see cref="OVRTask"/> wrapper to be notified of completion.
+    /// <br/><br/>
+    /// The <paramref name="groupUuid"/> parameter can be any valid Guid, which excludes the default value Guid, AKA
+    /// <see cref="Guid.Empty"/>.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown if <paramref name="anchors"/> is null.</exception>
+    public static OVRTask<OVRResult<OVRAnchor.ShareResult>> ShareAsync(IEnumerable<OVRSpatialAnchor> anchors, Guid groupUuid)
+    {
+        if (anchors is null)
+            throw new ArgumentNullException(nameof(anchors));
+
+        var anchorIter = anchors.ToNonAlloc();
+        using var anchorNativeList = new OVRNativeList<ulong>(anchorIter.Count, Allocator.Temp);
+        foreach (var a in anchorIter)
+        {
+            anchorNativeList.Add(a._anchor.Handle);
+        }
+        unsafe
+        {
+            var groupUuidPtr = new ReadOnlySpan<Guid>(&groupUuid, 1);
+            return OVRAnchor.ShareAsyncInternal(anchorNativeList, groupUuidPtr);
+        }
+    }
+
+    /// <summary>
+    /// Shares a collection of anchors to a collection of groups.
+    /// </summary>
+    /// <param name="anchors">
+    /// The collection of anchors to share.
+    /// These anchors must exist, be localized, and be saved prior to sharing.
+    /// <seealso cref="Localized"/>
+    /// <seealso cref="WhenLocalizedAsync"/>
+    /// <seealso cref="SaveAnchorAsync"/>
+    /// <seealso cref="SaveAnchorsAsync"/>
+    /// </param>
+    /// <param name="groupUuids">
+    /// The collection of group UUIDs to share the anchors with.
+    /// Anchors shared to these <see cref="groupUuids"/> can be loaded by other clients via
+    /// <see cref="LoadUnboundSharedAnchorsAsync(Guid,List{UnboundAnchor})"/>, called individually per group UUID.
+    /// <br/>
+    /// NOTE: You may arbitrarily generate your own UUIDs (e.g. with <see cref="System.Guid.NewGuid"/>), or you may use
+    /// UUIDs provided by colocation APIs such as in <see cref="OVRColocationSession"/>.
+    /// <seealso cref="OVRColocationSession.StartAdvertisementAsync"/>
+    /// <seealso cref="OVRColocationSession.Data.AdvertisementUuid"/>
+    /// </param>
+    /// <returns>
+    /// Returns an <see cref="OVRResult"/>&lt;<see cref="OVRAnchor.ShareResult"/>&gt; indicating the status of the share
+    /// operation.
+    /// </returns>
+    /// <remarks>
+    /// This method is asynchronous; use the returned <see cref="OVRTask"/> wrapper to be notified of completion.
+    /// <br/><br/>
+    /// The <paramref name="groupUuids"/> parameter can consist of any valid Guids, which excludes the default value
+    /// Guid, AKA <see cref="Guid.Empty"/>.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown if <paramref name="anchors"/> or <paramref name="groupUuids"/> is null.</exception>
+    public static OVRTask<OVRResult<OVRAnchor.ShareResult>> ShareAsync(IEnumerable<OVRSpatialAnchor> anchors, IEnumerable<Guid> groupUuids)
+    {
+        if (anchors is null)
+            throw new ArgumentNullException(nameof(anchors));
+        if (groupUuids is null)
+            throw new ArgumentNullException(nameof(groupUuids));
+
+        var anchorIter = anchors.ToNonAlloc();
+        using var anchorNativeList = new OVRNativeList<ulong>(anchorIter.Count, Allocator.Temp);
+        foreach (var a in anchorIter)
+        {
+            anchorNativeList.Add(a._anchor.Handle);
+        }
+
+        using var groupUuidList = groupUuids.ToNativeList(Allocator.Temp);
+        return OVRAnchor.ShareAsyncInternal(anchorNativeList, groupUuidList);
     }
 
     private OVRTask<OperationResult> ShareAsyncInternal(List<OVRSpaceUser> users)
@@ -303,7 +555,7 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     /// Saves a collection of anchors.
     /// </summary>
     /// <remarks>
-    /// This method is asynchronous; use the returned <see cref="OVRTask{TResult}"/> to be notified of completion.
+    /// This method is asynchronous; use the returned <see cref="OVRTask"/> to be notified of completion.
     /// When saved, the <see cref="OVRSpatialAnchor"/> can be loaded by a different session. Use
     /// <see cref="LoadUnboundAnchorsAsync(IEnumerable{Guid},List{UnboundAnchor},Action{List{UnboundAnchor},int})"/>
     /// to load some or all <see cref="OVRSpatialAnchor"/> at a future time.
@@ -311,43 +563,29 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     /// This operation fully succeeds or fails; that is, either all anchors are successfully saved, or the operation
     /// fails.
     /// </remarks>
-    /// <param name="anchors">The anchors to save (up to 32).</param>
-    /// <returns>An awaitable <see cref="OVRTask{TResult}"/> representing the asynchronous save operation.</returns>
+    /// <param name="anchors">The anchors to save.</param>
+    /// <returns>Returns an awaitable <see cref="OVRTask"/> representing the asynchronous save operation.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="anchors"/> is `null`.</exception>
     /// <seealso cref="SaveAnchorAsync"/>
-    /// <exception cref="ArgumentException">Thrown if <paramref name="anchors"/> contains more than 32 anchors.</exception>
     public static OVRTask<OVRResult<OVRAnchor.SaveResult>> SaveAnchorsAsync(IEnumerable<OVRSpatialAnchor> anchors)
     {
         if (anchors == null)
             throw new ArgumentNullException(nameof(anchors));
 
-        var collection = anchors.ToNonAlloc();
-        var collectionCount = collection.GetCount();
-        if (collectionCount > OVRAnchor.MaxPersistentAnchorBatchSize)
-            throw new ArgumentException($"Cannot save more than {OVRAnchor.MaxPersistentAnchorBatchSize} anchors at once ({collectionCount} were provided).", nameof(anchors));
-
-        unsafe
+        using var spaces = new OVRNativeList<ulong>(Allocator.Temp);
+        foreach (var anchor in anchors.ToNonAlloc())
         {
-            var spaces = stackalloc ulong[collectionCount];
-
-            var count = 0;
-            foreach (var anchor in collection)
-            {
-                if (anchor)
-                {
-                    spaces[count++] = anchor._anchor.Handle;
-                }
-            }
-
-            return OVRAnchor.SaveSpacesAsync(spaces, count);
+            spaces.Add(anchor._anchor.Handle);
         }
+
+        return OVRAnchor.SaveSpacesAsync(spaces);
     }
 
     /// <summary>
     /// Saves this anchor to persistent storage.
     /// </summary>
     /// <remarks>
-    /// This operation is asynchronous. Use the returned <see cref="OVRTask{TResult}"/> to track the result of the
+    /// This operation is asynchronous. Use the returned <see cref="OVRTask"/> to track the result of the
     /// asynchronous operation.
     ///
     /// When saved, an <see cref="OVRSpatialAnchor"/> can be loaded by a different session. Use the
@@ -355,7 +593,7 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     ///
     /// NOTE: If you have a collection of anchors to save, it is more efficient to use <see cref="SaveAnchorsAsync"/>.
     /// </remarks>
-    /// <returns>An awaitable <see cref="OVRTask{TResult}"/> representing the asynchronous save operation.</returns>
+    /// <returns>Returns an awaitable <see cref="OVRTask"/> representing the asynchronous save operation.</returns>
     /// <seealso cref="SaveAnchorsAsync"/>
     public OVRTask<OVRResult<OVRAnchor.SaveResult>> SaveAnchorAsync() => _anchor.SaveAsync();
 
@@ -363,12 +601,12 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     /// Erase the anchor from persistent storage.
     /// </summary>
     /// <remarks>
-    /// This operation is asynchronous. Use the returned <see cref="OVRTask{TResult}"/> to track the result of the
+    /// This operation is asynchronous. Use the returned <see cref="OVRTask"/> to track the result of the
     /// asynchronous operation.
     ///
     /// NOTE: If you have a collection of anchors to save, it is more efficient to use <see cref="EraseAnchorsAsync"/>.
     /// </remarks>
-    /// <returns>An awaitable <see cref="OVRTask{TResult}"/> representing the asynchronous erase operation.</returns>
+    /// <returns>Returns an awaitable <see cref="OVRTask"/> representing the asynchronous erase operation.</returns>
     /// <seealso cref="EraseAnchorsAsync"/>
     public OVRTask<OVRResult<OVRAnchor.EraseResult>> EraseAnchorAsync() => _anchor.EraseAsync();
 
@@ -376,18 +614,14 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     /// Erase a collection of anchors from persistent storage.
     /// </summary>
     /// <remarks>
-    /// This operation is asynchronous. Use the returned <see cref="OVRTask{TResult}"/> to track the result of the
+    /// This operation is asynchronous. Use the returned <see cref="OVRTask"/> to track the result of the
     /// asynchronous operation.
-    ///
-    /// The total number of anchors (<paramref name="anchors"/> and <paramref name="uuids"/>) may not exceed 32.
     /// </remarks>
     /// <param name="anchors">(Optional) The anchors to erase</param>
     /// <param name="uuids">(Optional) The UUIDs to erase</param>
-    /// <returns>An awaitable <see cref="OVRTask{TResult}"/> representing the asynchronous erase operation.</returns>
+    /// <returns>Returns an awaitable <see cref="OVRTask"/> representing the asynchronous erase operation.</returns>
     /// <exception cref="ArgumentException">Thrown if <paramref name="anchors"/> and <paramref name="uuids"/> are both `null`.</exception>
     /// <seealso cref="EraseAnchorAsync"/>
-    /// <exception cref="ArgumentException">Thrown if the combined number of <paramref name="anchors"/> and
-    /// <paramref name="uuids"/> is greater than 32.</exception>
     public static OVRTask<OVRResult<OVRAnchor.EraseResult>> EraseAnchorsAsync(
         IEnumerable<OVRSpatialAnchor> anchors,
         IEnumerable<Guid> uuids)
@@ -580,13 +814,14 @@ public partial class OVRSpatialAnchor : MonoBehaviour
         new Dictionary<ulong, MultiAnchorDelegatePair>();
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-    static void InitializeOnLoad()
+    private static void InitializeOnLoad()
     {
         CreationRequests.Clear();
         MultiAnchorCompletionDelegates.Clear();
         SpatialAnchors.Clear();
     }
 
+    /// <summary>This is an internal member.</summary>
     static OVRSpatialAnchor()
     {
         OVRManager.SpatialAnchorCreateComplete += OnSpatialAnchorCreateComplete;
@@ -622,10 +857,9 @@ public partial class OVRSpatialAnchor : MonoBehaviour
                                 $"[{anchor.Uuid}] {nameof(OVRPlugin)}.{nameof(OVRPlugin.SaveSpaceList)} failed with result: {result}.");
                         }
 
-                        if (AsyncRequestTaskIds.TryGetValue(anchor, out var taskId))
+                        if (AsyncRequestTaskIds.Remove(anchor, out var taskId))
                         {
-                            AsyncRequestTaskIds.Remove(anchor);
-                            OVRTask.GetExisting<bool>(taskId).SetResult(result == OperationResult.Success);
+                            OVRTask.SetResult(taskId, result == OperationResult.Success);
                         }
 
                         break;
@@ -638,10 +872,9 @@ public partial class OVRSpatialAnchor : MonoBehaviour
                                 $"[{anchor.Uuid}] {nameof(OVRPlugin)}.{nameof(OVRPlugin.ShareSpaces)} failed with result: {result}.");
                         }
 
-                        if (AsyncRequestTaskIds.TryGetValue(anchor, out var taskId))
+                        if (AsyncRequestTaskIds.Remove(anchor, out var taskId))
                         {
-                            AsyncRequestTaskIds.Remove(anchor);
-                            OVRTask.GetExisting<OperationResult>(taskId).SetResult(result);
+                            OVRTask.SetResult(taskId, result);
                         }
 
                         break;
@@ -664,6 +897,11 @@ public partial class OVRSpatialAnchor : MonoBehaviour
             $"Failed to create spatial anchor. Destroying {nameof(OVRSpatialAnchor)} component.");
 
         if (!CreationRequests.Remove(requestId, out var anchor)) return;
+
+        if (anchor)
+        {
+            anchor._creationFailed = !success;
+        }
 
         if (success && anchor)
         {
@@ -706,7 +944,7 @@ public partial class OVRSpatialAnchor : MonoBehaviour
         /// <remarks>
         /// Prior to localization, the anchor's <see cref="Pose"/> cannot be determined.
         /// </remarks>
-        /// <seealso cref="Localized"/>
+        /// <seealso cref="WhenLocalizedAsync"/>
         /// <seealso cref="Localizing"/>
         public bool Localized => OVRPlugin.GetSpaceComponentStatus(_space, OVRPlugin.SpaceComponentType.Locatable,
             out var enabled, out _) && enabled;
@@ -714,24 +952,46 @@ public partial class OVRSpatialAnchor : MonoBehaviour
         /// <summary>
         /// Whether the anchor is in the process of being localized.
         /// </summary>
+        /// <seealso cref="WhenLocalizedAsync"/>
         /// <seealso cref="Localized"/>
-        /// <seealso cref="Localize"/>
         public bool Localizing => OVRPlugin.GetSpaceComponentStatus(_space, OVRPlugin.SpaceComponentType.Locatable,
             out var enabled, out var pending) && !enabled && pending;
 
         /// <summary>
         /// The world space pose of the spatial anchor.
         /// </summary>
-        public Pose Pose
+        /// <remarks>
+        /// Use this method to get the pose of the anchor after it has been localized with <see cref="LocalizeAsync"/>.
+        ///
+        /// If the anchor is not localized, this method throws `InvalidOperationException`. If the anchor has been
+        /// localized, but the pose cannot be retrieved (for example, because of a temporary tracking issue), then this
+        /// method returns `false`, and you should try again later.
+        /// </remarks>
+        /// <param name="pose">If this method returns `true`, then <paramref name="pose"/> will contain the world space
+        /// pose of the anchor. If this method returns `false`, <paramref name="pose"/> is set to identity.</param>
+        /// <returns>Returns `true` if the pose could be obtained, otherwise `false`.</returns>
+        /// <exception cref="InvalidOperationException">Thrown if the anchor is invalid, e.g., because it has been destroyed.</exception>
+        /// <exception cref="InvalidOperationException">Thrown if the anchor has not been localized.</exception>
+        public bool TryGetPose(out Pose pose)
         {
-            get
-            {
-                if (!TryGetPose(_space, out var pose))
-                    throw new InvalidOperationException(
-                        $"[{Uuid}] Anchor must be localized before obtaining its pose.");
+            var anchor = new OVRAnchor(_space, Uuid);
+            if (anchor == OVRAnchor.Null)
+                throw new InvalidOperationException($"The {nameof(UnboundAnchor)} is not valid. Was it default (zero) initialized?");
 
-                return new Pose(pose.position, pose.orientation);
+            if (!anchor.TryGetComponent<OVRLocatable>(out var locatable))
+                throw new InvalidOperationException($"Anchor {Uuid} is not localizable.");
+
+            if (!locatable.IsEnabled)
+                throw new InvalidOperationException($"The anchor {Uuid} is not localized. An anchor must be localized before getting the pose.");
+
+            if (OVRSpatialAnchor.TryGetPose(_space, out var ovrPose))
+            {
+                pose = new Pose(ovrPose.position, ovrPose.orientation);
+                return true;
             }
+
+            pose = Pose.identity;
+            return false;
         }
 
         /// <summary>
@@ -751,7 +1011,7 @@ public partial class OVRSpatialAnchor : MonoBehaviour
         /// </remarks>
         /// <param name="timeout">The timeout, in seconds, to attempt localization, or zero to indicate no timeout.</param>
         /// <returns>
-        /// An <see cref="OVRTask{TResult}"/> with a boolean type parameter indicating the success of the localization.
+        /// Returns an <see cref="OVRTask"/>&lt;bool&gt; indicating the success of the localization.
         /// </returns>
         /// <exception cref="InvalidOperationException">Thrown if the anchor does not support localization, e.g.,
         /// because it is invalid.</exception>
@@ -780,7 +1040,10 @@ public partial class OVRSpatialAnchor : MonoBehaviour
         /// <see cref="UnboundAnchor"/> is no longer valid; that is, it cannot be bound to another
         /// <see cref="OVRSpatialAnchor"/>.
         /// </remarks>
-        /// <param name="spatialAnchor">The component to which this unbound anchor should be bound.</param>
+        /// <param name="spatialAnchor">
+        /// The component to which this unbound anchor should be bound.
+        /// It should have been recently instantiated, ideally on the same frame as this call.
+        /// </param>
         /// <exception cref="InvalidOperationException">Thrown if this <see cref="UnboundAnchor"/> does not refer to a valid anchor.</exception>
         /// <exception cref="ArgumentNullException">Thrown if <paramref name="spatialAnchor"/> is `null`.</exception>
         /// <exception cref="ArgumentException">Thrown if an anchor is already bound to <paramref name="spatialAnchor"/>.</exception>
@@ -829,7 +1092,7 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     ///
     /// NOTE: This method will only process the first 50 UUIDs provided by <paramref name="uuids"/>.
     ///
-    /// This method is asynchronous. The returned <see cref="OVRTask{TResult}"/> completes when all results are
+    /// This method is asynchronous. The returned <see cref="OVRTask"/> completes when all results are
     /// available. However, anchors may be loaded in batches. To be notified as the results of individual batches are
     /// loaded, provide an <paramref name="onIncrementalResultsAvailable"/> callback. The callback accepts two
     /// parameters: <code><![CDATA[(List<UnboundAnchor> unboundAnchors, int startingIndex)]]></code>
@@ -851,7 +1114,7 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     /// <param name="unboundAnchors">The buffer to store the resulting unbound anchors into.</param>
     /// <param name="onIncrementalResultsAvailable">An optional callback that is invoked whenever a new batch of unbound
     /// anchors has been loaded.</param>
-    /// <returns>A new <see cref="OVRTask{TResult}"/> that completes when the loading operation completes.</returns>
+    /// <returns>A new <see cref="OVRTask"/> that completes when the loading operation completes.</returns>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="uuids"/> is `null`.</exception>
     /// <exception cref="ArgumentNullException">Thrown if <paramref name="unboundAnchors"/> is `null`.</exception>
     public static OVRTask<OVRResult<List<UnboundAnchor>, OVRAnchor.FetchResult>> LoadUnboundAnchorsAsync(
@@ -877,19 +1140,29 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     /// This method requires access to Meta servers to query for shared anchors. This method can fail in a few ways:
     /// - The device cannot reach Meta servers, e.g., because there is no internet access (see <see cref="OperationResult.Failure_SpaceNetworkRequestFailed"/>)
     /// - The user has denied the "Share Point Cloud Data" device permission (see <see cref="OperationResult.Failure_SpaceCloudStorageDisabled"/>)
-    /// - The application has not declared "Shared Spatial Anchor Support" (OVRManager > Quest Features > General > Shared Spatial Anchor Support)
+    /// - The application has not declared "Anchor And Space Sharing Support" (OVRManager > Quest Features > General > Anchor And Space Sharing Support)
     ///
     /// To load other types of anchors, use
     /// <see cref="LoadUnboundAnchorsAsync(IEnumerable{Guid},List{UnboundAnchor},Action{List{UnboundAnchor},int})"/>.
     /// </remarks>
-    /// <param name="uuids">The set of anchor UUIDs to load</param>
-    /// <param name="unboundAnchors">A buffer to store the loaded anchors. This container is cleared before being
-    /// populated.</param>
+    /// <param name="uuids">
+    /// The set of anchor UUIDs to load. These are typically sourced from your serialization and/or networking layers.
+    /// <br/>
+    /// You should not attempt to load more than <see cref="OVRSpaceQuery.MaxResultsForAnchors"/> anchors per request.
+    /// <br/>
+    /// The elements in this set will NOT be individually validated; you should be sure that none of them are
+    /// <see cref="Guid.Empty"/> before calling this API.
+    /// </param>
+    /// <param name="unboundAnchors">
+    /// A buffer to store the loaded anchors.
+    /// This container is always cleared unless an exception is thrown.
+    /// </param>
     /// <returns>Returns an awaitable task-like object that can be used to track completion of the load operation.</returns>
-    /// <exception cref="ArgumentNullException">Thrown if <paramref name="uuids"/> is `null`.</exception>
-    /// <exception cref="ArgumentNullException">Thrown if <paramref name="unboundAnchors"/> is `null`.</exception>
+    /// <exception cref="ArgumentNullException">
+    ///     Thrown if either <paramref name="uuids"/> or <paramref name="unboundAnchors"/> is `null`.
+    /// </exception>
     /// <seealso cref="LoadUnboundAnchorsAsync(IEnumerable{Guid},List{UnboundAnchor},Action{List{UnboundAnchor},int})"/>
-    public static OVRTask<OVRResult<List<UnboundAnchor>, OperationResult>> LoadUnboundSharedAnchorsAsync(
+    public static async OVRTask<OVRResult<List<UnboundAnchor>, OperationResult>> LoadUnboundSharedAnchorsAsync(
         IEnumerable<Guid> uuids,
         List<UnboundAnchor> unboundAnchors)
     {
@@ -899,36 +1172,187 @@ public partial class OVRSpatialAnchor : MonoBehaviour
         if (unboundAnchors == null)
             throw new ArgumentNullException(nameof(unboundAnchors));
 
-        async OVRTask<OVRResult<List<UnboundAnchor>, OperationResult>> Execute(IEnumerable<Guid> uuids,
-            List<UnboundAnchor> unboundAnchors)
+        var query = OVRSpaceQuery.ForAnchorsThrow(uuids, nameof(uuids));
+
+        unboundAnchors.Clear();
+
+        using (new OVRObjectPool.ListScope<OVRAnchor>(out var anchorBuff))
         {
-            using (new OVRObjectPool.ListScope<OVRAnchor>(out var anchors))
+            var fetchResult = await OVRAnchor.FetchAnchors(anchorBuff, query);
+
+            if (!fetchResult.IsSuccess())
             {
-#pragma warning disable CS0618, CS0612 // Obsolete
-                var result = await OVRAnchor.FetchAnchors(anchors,
-                    OVRAnchor.GetQueryInfo(uuids, OVRSpace.StorageLocation.Cloud, 0));
-#pragma warning restore CS0618, CS0612
-
-                unboundAnchors.Clear();
-                if (result.IsSuccess())
-                {
-                    foreach (var anchor in anchors)
-                    {
-                        if (TryGetUnbound(anchor, out var unboundAnchor))
-                        {
-                            unboundAnchors.Add(unboundAnchor);
-                        }
-                    }
-                }
-
-                return OVRResult.From(unboundAnchors, (OperationResult)result);
+                return OVRResult.From(unboundAnchors, (OperationResult)fetchResult);
             }
-        }
 
-        return Execute(uuids, unboundAnchors);
+            foreach (var fetched in anchorBuff)
+            {
+                if (TryGetUnbound(fetched, out var unboundAnchor))
+                {
+                    unboundAnchors.Add(unboundAnchor);
+                }
+            }
+
+            return OVRResult.From(unboundAnchors, (OperationResult)fetchResult);
+        }
     }
 
-    static async OVRTask<OVRResult<List<UnboundAnchor>, OVRAnchor.FetchResult>> LoadUnboundAnchorsAsync(
+    /// <summary>
+    /// Loads all (unbound) spatial anchors shared with a group by its UUID.
+    /// </summary>
+    /// <param name="groupUuid">
+    /// The group UUID to load any associated shared anchors from.
+    /// <seealso cref="ShareAsync(IEnumerable{OVRSpatialAnchor},Guid)"/>
+    /// </param>
+    /// <param name="unboundAnchors">
+    /// A non-null buffer to store the loaded anchors.
+    /// This container is always cleared unless an exception is thrown.
+    /// </param>
+    /// <returns>
+    /// Returns an <see cref="OVRResult"/>&lt;<see cref="List{UnboundAnchor}"/>,<see cref="OperationResult"/>&gt;,
+    /// which indicates the status of the load operation, as well as returning a now-populated reference to the
+    /// <paramref name="unboundAnchors"/> buffer list originally provided to this call.
+    /// <br/>
+    /// This result's Status will be <see cref="OperationResult.Failure_InvalidParameter"/> if
+    /// <paramref name="groupUuid"/> is <see cref="Guid.Empty"/>.
+    /// </returns>
+    /// <remarks>
+    /// This method is asynchronous. The returned <see cref="OVRTask"/> wrapper completes when all results are
+    /// available.
+    /// <br/><br/>
+    /// In order to be loaded, the anchor must have previously been shared with the group, e.g., with
+    /// <see cref="ShareAsync(IEnumerable{OVRSpatialAnchor}, Guid)"/>.
+    /// <see cref="ShareAsync(IEnumerable{OVRSpatialAnchor}, IEnumerable{Guid})"/>.
+    /// <br/><br/>
+    /// An <see cref="UnboundAnchor"/> is an anchor that exists, but that isn't yet managed by an
+    /// <see cref="OVRSpatialAnchor"/> instance. To bind these anchors, create new GameObjects with an
+    /// <see cref="OVRSpatialAnchor"/> component attached, and pass this component to an unbound anchor's
+    /// <see cref="UnboundAnchor.BindTo"/> method.
+    /// <br/><br/>
+    /// Already-bound anchors will not appear in the resulting <paramref name="unboundAnchors"/> list until subsequent
+    /// app launches.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">
+    ///     Thrown if <paramref name="unboundAnchors"/> is `null`.
+    /// </exception>
+    public static async OVRTask<OVRResult<List<UnboundAnchor>, OperationResult>> LoadUnboundSharedAnchorsAsync(
+        Guid groupUuid,
+        List<UnboundAnchor> unboundAnchors)
+    {
+        if (unboundAnchors is null)
+            throw new ArgumentNullException(nameof(unboundAnchors));
+
+        var query = OVRSpaceQuery.ForGroupThrow(groupUuid, nameof(groupUuid));
+
+        unboundAnchors.Clear();
+
+        using (new OVRObjectPool.ListScope<OVRAnchor>(out var anchorBuff))
+        {
+            var fetchResult = await OVRAnchor.FetchAnchors(anchorBuff, query);
+
+            if (!fetchResult.IsSuccess())
+            {
+                return OVRResult.From(unboundAnchors, (OperationResult)fetchResult);
+            }
+
+            foreach (var fetched in anchorBuff)
+            {
+                if (TryGetUnbound(fetched, out var unboundAnchor))
+                {
+                    unboundAnchors.Add(unboundAnchor);
+                }
+            }
+
+            return OVRResult.From(unboundAnchors, (OperationResult)fetchResult);
+        }
+    }
+
+    /// <summary>
+    /// Loads all (unbound) spatial anchors shared with a group by its UUID.
+    /// </summary>
+    /// <param name="groupUuid">
+    /// The group UUID to load any associated shared anchors from.
+    /// <seealso cref="ShareAsync(IEnumerable{OVRSpatialAnchor},Guid)"/>
+    /// </param>
+    /// <param name="allowedAnchorUuids">
+    /// A non-null, non-empty set of known anchor UUIDs to load from the group.
+    /// They will not be loaded if:
+    /// - they never existed
+    /// - they've been erased from cloud storage
+    /// - they were never shared to the given <paramref name="groupUuid"/>
+    /// Any anchor not specified will be omitted from the results in <paramref name="unboundAnchors"/>.
+    /// <br/>
+    /// The elements in this set will NOT be individually validated; you should be sure that none of them are
+    /// <see cref="Guid.Empty"/> before calling this API.
+    /// </param>
+    /// <param name="unboundAnchors">
+    /// A non-null buffer to store the loaded anchors.
+    /// This container is always cleared unless an exception is thrown.
+    /// </param>
+    /// <returns>
+    /// Returns an <see cref="OVRResult"/>&lt;<see cref="List{UnboundAnchor}"/>,<see cref="OperationResult"/>&gt;,
+    /// which indicates the status of the load operation, as well as returning a now-populated reference to the
+    /// <paramref name="unboundAnchors"/> buffer list originally provided to this call.
+    /// <br/>
+    /// This result's Status will be <see cref="OperationResult.Failure_InvalidParameter"/> if
+    /// <paramref name="groupUuid"/> is <see cref="Guid.Empty"/>, or <paramref name="allowedAnchorUuids"/> is larger
+    /// than <see cref="OVRSpaceQuery.MaxResultsForAnchors"/>.
+    /// </returns>
+    /// <remarks>
+    /// This method is asynchronous. The returned <see cref="OVRTask"/> wrapper completes when all results are
+    /// available.
+    /// <br/><br/>
+    /// In order to be loaded, the anchor must have previously been shared with the group, e.g., with
+    /// <see cref="ShareAsync(IEnumerable{OVRSpatialAnchor}, Guid)"/>.
+    /// <see cref="ShareAsync(IEnumerable{OVRSpatialAnchor}, IEnumerable{Guid})"/>.
+    /// <br/><br/>
+    /// An <see cref="UnboundAnchor"/> is an anchor that exists, but that isn't yet managed by an
+    /// <see cref="OVRSpatialAnchor"/> instance. To bind these anchors, create new GameObjects with an
+    /// <see cref="OVRSpatialAnchor"/> component attached, and pass this component to an unbound anchor's
+    /// <see cref="UnboundAnchor.BindTo"/> method.
+    /// <br/><br/>
+    /// Already-bound anchors will not appear in the resulting <paramref name="unboundAnchors"/> list until subsequent
+    /// app launches.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">
+    ///     Thrown if either <paramref name="allowedAnchorUuids"/> or <paramref name="unboundAnchors"/> is null.
+    /// </exception>
+    public static async OVRTask<OVRResult<List<UnboundAnchor>, OperationResult>> LoadUnboundSharedAnchorsAsync(
+        Guid groupUuid,
+        IEnumerable<Guid> allowedAnchorUuids,
+        List<UnboundAnchor> unboundAnchors)
+    {
+        if (allowedAnchorUuids is null)
+            throw new ArgumentNullException(nameof(allowedAnchorUuids));
+        if (unboundAnchors is null)
+            throw new ArgumentNullException(nameof(unboundAnchors));
+
+        unboundAnchors.Clear();
+
+        var groupQuery = OVRSpaceQuery.ForGroupThrow(groupUuid, nameof(groupUuid), allowedAnchorUuids);
+
+        using (new OVRObjectPool.ListScope<OVRAnchor>(out var anchorBuff))
+        {
+            var fetchResult = await OVRAnchor.FetchAnchors(anchorBuff, groupQuery);
+
+            if (!fetchResult.IsSuccess())
+            {
+                return OVRResult.From(unboundAnchors, (OperationResult)fetchResult);
+            }
+
+            foreach (var fetched in anchorBuff)
+            {
+                if (TryGetUnbound(fetched, out var unboundAnchor))
+                {
+                    unboundAnchors.Add(unboundAnchor);
+                }
+            }
+
+            return OVRResult.From(unboundAnchors, (OperationResult)fetchResult);
+        }
+    }
+
+    private static async OVRTask<OVRResult<List<UnboundAnchor>, OVRAnchor.FetchResult>> LoadUnboundAnchorsAsync(
         OVRAnchor.FetchOptions fetchOptions, List<UnboundAnchor> unboundAnchors,
         Action<List<UnboundAnchor>, int> resultsHandler)
     {
@@ -985,17 +1409,20 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     }
 
     /// <summary>
-    /// Create an unbound spatial anchor from an <seealso cref="OVRAnchor"/>.
+    /// Create an unbound spatial anchor from an <see cref="OVRAnchor"/>.
     /// </summary>
     /// <remarks>
-    /// Only spatial anchors retrieved as <seealso cref="OVRAnchor"/>s should use
+    /// Only spatial anchors retrieved as <see cref="OVRAnchor"/>s should use
     /// this method. Using this function on system-managed scene anchors will
     /// succeed, but certain functions will not work.
     /// </remarks>
-    /// <param name="anchor">The <seealso cref="OVRAnchor"/> to create the unbound anchor for.</param>
+    /// <param name="anchor">The <see cref="OVRAnchor"/> to create the unbound anchor for.</param>
     /// <param name="unboundAnchor">The created unboundAnchor.</param>
     /// <returns>True if <paramref name="anchor"/> is localizable and is not already bound to an
     /// <see cref="OVRSpatialAnchor"/>, otherwise false.</returns>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown if <paramref name="anchor"/> is equal to <see cref="OVRAnchor.Null"/> (is default-constructed).
+    /// </exception>
     public static bool FromOVRAnchor(OVRAnchor anchor, out UnboundAnchor unboundAnchor)
     {
         if (anchor == OVRAnchor.Null) throw new ArgumentNullException(nameof(anchor));
@@ -1005,10 +1432,13 @@ public partial class OVRSpatialAnchor : MonoBehaviour
 
     private static bool TryGetUnbound(OVRAnchor anchor, out UnboundAnchor unboundAnchor)
     {
-        unboundAnchor = default;
-        if (SpatialAnchors.ContainsKey(anchor.Uuid))
+        unboundAnchor = new UnboundAnchor(anchor.Handle, anchor.Uuid);
+
+        if (SpatialAnchors.TryGetValue(unboundAnchor.Uuid, out var alreadyBound))
         {
-            Development.Log($"[{anchor}] Anchor is already bound to an {nameof(OVRSpatialAnchor)}. Ignoring.");
+            Development.LogWarning(
+                $"[{nameof(TryGetUnbound)}] SKIPPED: {anchor.Uuid:B} is already bound to {nameof(OVRSpatialAnchor)} \"{alreadyBound.name}\" in scene \"{alreadyBound.gameObject.scene.name}\""
+            );
             return false;
         }
 
@@ -1032,11 +1462,10 @@ public partial class OVRSpatialAnchor : MonoBehaviour
 
         if (!supportsLocatable)
         {
-            Debug.LogError($"Ignoring {anchor} because it does not support localization.");
+            Development.LogError($"[{nameof(TryGetUnbound)}] ERROR: {anchor.Uuid:B} does not support {nameof(OVRLocatable)}, and cannot be used as a spatial anchor.");
             return false;
         }
 
-        unboundAnchor = new UnboundAnchor(anchor.Handle, anchor.Uuid);
         return true;
     }
 
@@ -1049,7 +1478,7 @@ public partial class OVRSpatialAnchor : MonoBehaviour
 
         if (componentType == OVRPlugin.SpaceComponentType.Locatable && SpatialAnchors.TryGetValue(uuid, out var anchor))
         {
-            anchor.OnLocalize?.Invoke(enabled ? OperationResult.Success : OperationResult.Failure);
+            anchor._onLocalize?.Invoke(enabled ? OperationResult.Success : OperationResult.Failure);
         }
     }
 
@@ -1126,21 +1555,43 @@ public partial class OVRSpatialAnchor : MonoBehaviour
     }
 
     /// <summary>
-    /// Possible results of operations related to anchor sharing.
+    /// Possible results of various anchor operations.
     /// </summary>
+    /// <remarks>
+    /// For Failure results, additional details about what went wrong may be available in the runtime logs if you are
+    /// running from the Unity Editor or a Development Build.
+    /// </remarks>
+    /// <seealso cref="OnLocalize"/>
+    /// <seealso cref="ShareAsync(OVRSpaceUser)"/>
+    /// <seealso cref="ShareAsync(OVRSpaceUser,OVRSpaceUser)"/>
+    /// <seealso cref="ShareAsync(OVRSpaceUser,OVRSpaceUser,OVRSpaceUser)"/>
+    /// <seealso cref="ShareAsync(OVRSpaceUser,OVRSpaceUser,OVRSpaceUser,OVRSpaceUser)"/>
+    /// <seealso cref="ShareAsync(IEnumerable{OVRSpaceUser})"/>
+    /// <seealso cref="ShareAsync(IEnumerable{OVRSpatialAnchor},IEnumerable{OVRSpaceUser})"/>
+    /// <seealso cref="ShareAsync(IEnumerable{OVRSpatialAnchor}, Guid)"/>
+    /// <seealso cref="ShareAsync(IEnumerable{OVRSpatialAnchor}, IEnumerable{Guid})"/>
+    /// <seealso cref="LoadUnboundAnchorsAsync(IEnumerable{Guid},List{UnboundAnchor},Action{List{UnboundAnchor},int})"/>
+    /// <ssealso cref="LoadUnboundSharedAnchorsAsync(Guid,List{UnboundAnchor})"/>
+    /// <ssealso cref="LoadUnboundSharedAnchorsAsync(Guid,IEnumerable{Guid},List{UnboundAnchor})"/>
+    /// <ssealso cref="LoadUnboundSharedAnchorsAsync(IEnumerable{Guid},List{UnboundAnchor})"/>
     [OVRResultStatus]
     public enum OperationResult
     {
-        /// <summary>Operation succeeded.</summary>
+        /// <summary>The operation succeeded</summary>
         Success = OVRPlugin.Result.Success,
 
-        /// <summary>Operation failed.</summary>
+        /// <summary>The operation failed with no additional details</summary>
         Failure = OVRPlugin.Result.Failure,
 
-        /// <summary>Invalid data.</summary>
+        /// <summary>The operation failed because the associated data is invalid</summary>
         Failure_DataIsInvalid = OVRPlugin.Result.Failure_DataIsInvalid,
 
-        /// <summary>Saving anchors to cloud storage is not permitted by the user.</summary>
+        /// <summary>
+        /// An invalid parameter was supplied to the operation, implicating early termination.
+        /// </summary>
+        Failure_InvalidParameter = OVRPlugin.Result.Failure_InvalidParameter,
+
+        /// <summary>The operation failed because saving anchors to cloud storage is not permitted by the user.</summary>
         Failure_SpaceCloudStorageDisabled = OVRPlugin.Result.Failure_SpaceCloudStorageDisabled,
 
         /// <summary>
@@ -1159,18 +1610,20 @@ public partial class OVRSpatialAnchor : MonoBehaviour
 
         /// <summary>Network operation failed.</summary>
         Failure_SpaceNetworkRequestFailed = OVRPlugin.Result.Failure_SpaceNetworkRequestFailed,
+
+        /// <summary>The operation failed because the Group UUID could not be found.</summary>
+        Failure_GroupNotFound = OVRPlugin.Result.Failure_SpaceGroupNotFound,
     }
 
-    /// <summary>
-    /// This struct helped inverting callback signature
-    /// when using OVRTasks. OVRTasks expect <c>Action{TResult, TCapture}</c> signature
-    /// but public API requires <c>Action{TCapture, TResult}</c> signature.
-    /// </summary>
+    // This struct helps inverting callback signature
+    // when using OVRTasks. OVRTasks expect <code><![CDATA[Action<TResult, TCapture>]]></code> signature
+    // but public API requires <code><![CDATA[Action<TCapture, TResult>]]></code> signature.
     private readonly struct InvertedCapture<TResult, TCapture>
     {
-        private static readonly Action<TResult, InvertedCapture<TResult, TCapture>> Delegate = Invoke;
+        private static readonly Action<TResult, InvertedCapture<TResult, TCapture>> s_delegate = Invoke;
 
         private readonly TCapture _capture;
+
         private readonly Action<TCapture, TResult> _callback;
 
         private InvertedCapture(Action<TCapture, TResult> callback, TCapture capture)
@@ -1187,53 +1640,51 @@ public partial class OVRSpatialAnchor : MonoBehaviour
         public static void ContinueTaskWith(OVRTask<TResult> task, Action<TCapture, TResult> onCompleted,
             TCapture state)
         {
-            task.ContinueWith(Delegate, new InvertedCapture<TResult, TCapture>(onCompleted, state));
+            task.ContinueWith(s_delegate, new InvertedCapture<TResult, TCapture>(onCompleted, state));
         }
     }
 }
 
+/// <summary>
+/// Extension methods for <see cref="OVRSpatialAnchor.OperationResult"/>.
+/// </summary>
+/// <remarks>
+/// An <see cref="OVRSpatialAnchor.OperationResult"/> represents the result of an asynchronous operation of a method in
+/// the <see cref="OVRSpatialAnchor"/> class.
+///
+/// An operation may either succeed, in which case <see cref="IsSuccess"/> is true, or fail, in which case
+/// <see cref="IsError"/> is true and the value of the <see cref="OVRSpatialAnchor.OperationResult"/> will provide
+/// the reason for the failure.
+/// </remarks>
 public static class OperationResultExtensions
 {
+    /// <summary>
+    /// Tests whether an <see cref="OVRSpatialAnchor.OperationResult"/> represents an unqualified success.
+    /// </summary>
+    /// <param name="res">The value to test.</param>
+    /// <returns>Returns `true` if <paramref name="res"/> is a successful result, otherwise `false`.</returns>
     public static bool IsSuccess(this OVRSpatialAnchor.OperationResult res) => res == OVRSpatialAnchor.OperationResult.Success;
+
+    /// <summary>
+    /// Tests whether an <see cref="OVRSpatialAnchor.OperationResult"/> represents an error.
+    /// </summary>
+    /// <param name="res">The value to test.</param>
+    /// <returns>Returns `true` if <paramref name="res"/> is an error result, otherwise `false`.</returns>
     public static bool IsError(this OVRSpatialAnchor.OperationResult res) => res < 0;
-    public static bool IsWarning(this OVRSpatialAnchor.OperationResult res) => res > 0;
-}
-
-/// <summary>
-/// Represents a user for purposes of sharing scene anchors
-/// </summary>
-public struct OVRSpaceUser : IDisposable
-{
-    internal ulong _handle;
 
     /// <summary>
-    /// Checks if the user is valid
-    /// </summary>
-    public bool Valid => _handle != 0 && Id != 0;
-
-    /// <summary>
-    /// Creates a space user handle for given Facebook user ID
-    /// </summary>
-    /// <param name="spaceUserId">The Facebook user ID obtained from the other party over the network</param>
-    public OVRSpaceUser(ulong spaceUserId)
-    {
-        OVRPlugin.CreateSpaceUser(spaceUserId, out _handle);
-    }
-
-    /// <summary>
-    /// The user ID associated with this <see cref="OVRSpaceUser"/>.
-    /// </summary>
-    public ulong Id => OVRPlugin.GetSpaceUserId(_handle, out var userId) ? userId : 0;
-
-    /// <summary>
-    /// Disposes of the <see cref="OVRSpaceUser"/>.
+    /// (Obsolete) Tests whether an <see cref="OVRSpatialAnchor.OperationResult"/> represents a warning (also known as a
+    /// "qualified success").
     /// </summary>
     /// <remarks>
-    /// This method does not destroy the user account. It disposes the handle used to reference it.
+    /// \deprecated A warning (or "qualified success") means that the operation didn't fail, but succeeded with some additional
+    /// information.
+    ///
+    /// There are no <see cref="OVRSpatialAnchor.OperationResult"/> values that represent warnings, so this method need
+    /// not be used.
     /// </remarks>
-    public void Dispose()
-    {
-        OVRPlugin.DestroySpaceUser(_handle);
-        _handle = 0;
-    }
+    /// <param name="res">The value to test.</param>
+    /// <returns>Returns `true` if <paramref name="res"/> is a warning, otherwise `false`.</returns>
+    [Obsolete("There are no OperationResults that are considered warnings so this method will always return False.")]
+    public static bool IsWarning(this OVRSpatialAnchor.OperationResult res) => res > 0;
 }

@@ -21,10 +21,11 @@
 using UnityEngine;
 using System.IO;
 using System;
+
 #if UNITY_EDITOR
 using UnityEditor;
 using System.Linq;
-#endif
+#endif // UNITY_EDITOR
 
 /// <summary>
 /// Base class for runtime assets with common functions.
@@ -48,7 +49,7 @@ public class OVRRuntimeAssetsBase : ScriptableObject
         return relativeUri.ToString();
     }
 
-    public void AddToPreloadedAssets()
+    public bool AddToPreloadedAssets()
     {
         var preloadedAssets = PlayerSettings.GetPreloadedAssets().ToList();
 
@@ -56,13 +57,27 @@ public class OVRRuntimeAssetsBase : ScriptableObject
         {
             preloadedAssets.Add(this);
             PlayerSettings.SetPreloadedAssets(preloadedAssets.ToArray());
+            return true;
         }
+
+        return false;
+    }
+
+    public bool RemoveFromPreloadedAssets()
+    {
+        var preloaded = PlayerSettings.GetPreloadedAssets().ToList();
+        if (preloaded.RemoveAll(a => a == this) > 0)
+        {
+            PlayerSettings.SetPreloadedAssets(preloaded.ToArray());
+            return true;
+        }
+
+        return false;
     }
 #endif
 
 
-
-    internal static void LoadAsset<T>(out T assetInstance, string assetName) where T : OVRRuntimeAssetsBase
+    internal static void LoadAsset<T>(out T assetInstance, string assetName, Action<T> onCreateAsset = null) where T : OVRRuntimeAssetsBase
     {
         assetInstance = null;
 #if UNITY_EDITOR
@@ -83,10 +98,11 @@ public class OVRRuntimeAssetsBase : ScriptableObject
             assetInstance = ScriptableObject.CreateInstance<T>();
 
             AssetDatabase.CreateAsset(assetInstance, GetAssetPath(assetName));
+            onCreateAsset?.Invoke(assetInstance);
         }
 #else
         assetInstance = Resources.Load<T>(assetName);
-#endif
+#endif // UNITY_EDITOR
+
     }
 }
-

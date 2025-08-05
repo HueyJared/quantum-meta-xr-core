@@ -24,6 +24,10 @@ using UnityEngine;
 
 namespace Meta.XR.BuildingBlocks
 {
+    /// <summary>
+    /// This is a utility class that is responsible for storing and loading an <see cref="OVRSpatialAnchor"/>
+    /// from local storage.
+    /// </summary>
     [RequireComponent(typeof(SpatialAnchorSpawnerBuildingBlock))]
     public class SpatialAnchorLoaderBuildingBlock : MonoBehaviour
     {
@@ -33,23 +37,22 @@ namespace Meta.XR.BuildingBlocks
         private void Awake()
         {
             _spatialAnchorSpawner = GetComponent<SpatialAnchorSpawnerBuildingBlock>();
-            _spatialAnchorCore = SpatialAnchorCoreBuildingBlock.GetBaseInstances()[0];
+            _spatialAnchorCore = SpatialAnchorCoreBuildingBlock.GetFirstInstance();
         }
 
         /// <summary>
-        /// Loads and instantiates anchors from a list of uuids.
+        /// Loads and instantiates a set of <see cref="OVRSpatialAnchor"/>s from a list of uuids.
         /// </summary>
-        /// <remarks>If </remarks>
         public virtual void LoadAndInstantiateAnchors(List<Guid> uuids)
         {
             _spatialAnchorCore.LoadAndInstantiateAnchors(_spatialAnchorSpawner.AnchorPrefab, uuids);
         }
 
         /// <summary>
-        /// Loads anchors from local storage.
+        /// Loads an <see cref="OVRSpatialAnchor"/> from local storage.
         /// </summary>
-        /// <remarks><see cref="SpatialAnchorLocalStorageManagerBuildingBlock"/> component is required to load anchors from
-        /// default local storage</remarks>
+        /// <remarks>A <see cref="SpatialAnchorLocalStorageManagerBuildingBlock"/> component is required to load anchors from
+        /// default local storage.</remarks>
         /// <remarks>If </remarks>
         public virtual void LoadAnchorsFromDefaultLocalStorage()
         {
@@ -60,9 +63,14 @@ namespace Meta.XR.BuildingBlocks
                 return;
             }
 
-            var uuids = spatialAnchorLocalStorageManagerBuildingBlock.GetAnchorAnchorUuidFromLocalStorage();
-            if (uuids == null) return;
-            _spatialAnchorCore.LoadAndInstantiateAnchors(_spatialAnchorSpawner.AnchorPrefab, uuids);
+            using (new OVRObjectPool.ListScope<Guid>(out var uuids))
+            {
+                spatialAnchorLocalStorageManagerBuildingBlock.GetAnchorAnchorUuidFromLocalStorage(uuids);
+                if (uuids.Count > 0)
+                {
+                    _spatialAnchorCore.LoadAndInstantiateAnchors(_spatialAnchorSpawner.AnchorPrefab, uuids);
+                }
+            }
         }
     }
 }

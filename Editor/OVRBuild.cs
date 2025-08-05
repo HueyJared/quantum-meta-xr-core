@@ -125,14 +125,14 @@ partial class OculusBuildApp : EditorWindow
 
     static bool? apkOutputSuccessful;
 
-    [MenuItem("Oculus/OVR Build/OVR Build APK... %#k", false, 20)]
+    [MenuItem("Meta/OVR Build/OVR Build APK... %#k", false, 20)]
     static void Init()
     {
         EditorWindow.GetWindow<OculusBuildApp>(false, "OVR Build APK", true);
         OnBuildComplete();
     }
 
-    [MenuItem("Oculus/OVR Build/OVR Build APK And Run %k", false, 21)]
+    [MenuItem("Meta/OVR Build/OVR Build APK And Run %k", false, 21)]
     static void InitAndRun()
     {
         var window = EditorWindow.GetWindow<OculusBuildApp>(false, "OVR Build APK", true);
@@ -442,7 +442,9 @@ partial class OculusBuildApp : EditorWindow
             gradlePath = OVRConfig.Instance.GetGradlePath();
             jdkPath = OVRConfig.Instance.GetJDKPath();
             androidSdkPath = OVRConfig.Instance.GetAndroidSDKPath();
+#pragma warning disable CS0618 // Type or member is obsolete
             applicationIdentifier = PlayerSettings.GetApplicationIdentifier(BuildTargetGroup.Android);
+#pragma warning restore CS0618 // Type or member is obsolete
             isDevelopmentBuild = EditorUserBuildSettings.development;
 #if UNITY_2019_3_OR_NEWER
             productName = "launcher";

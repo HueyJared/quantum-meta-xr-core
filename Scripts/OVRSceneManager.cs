@@ -21,6 +21,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using Meta.XR.Util;
 using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Events;
@@ -34,8 +35,12 @@ using System.Linq;
 /// <summary>
 /// A manager for <see cref="OVRSceneAnchor"/>s created using the Room Setup feature.
 /// </summary>
+/// <remarks>
+///  "OVRSceneManager and associated classes are deprecated (v65), please use [MR Utility Kit](https://developer.oculus.com/documentation/unity/unity-mr-utility-kit-overview)" instead.
+/// </remarks>
 [HelpURL("https://developer.oculus.com/documentation/unity/unity-scene-use-scene-anchors/")]
 [Obsolete(DeprecationMessage)]
+[Feature(Feature.Scene)]
 public class OVRSceneManager : MonoBehaviour
 {
     internal const string DeprecationMessage =
@@ -132,7 +137,6 @@ public class OVRSceneManager : MonoBehaviour
 
     #region Events
 
-
     /// <summary>
     /// This event fires when the <see cref="OVRSceneManager"/> has instantiated prefabs
     /// for the Scene Anchors in a Scene Model.
@@ -188,6 +192,15 @@ public class OVRSceneManager : MonoBehaviour
     /// <summary>
     /// Represents the available classifications for each <see cref="OVRSceneAnchor"/>.
     /// </summary>
+    /// <remarks>
+    /// Classifications can be useful for functionally describing the contents of an <see cref="OVRSceneRoom"/>.
+    /// By iterating all <see cref="OVRSceneAnchor"/>s and comparing their Classifications with those needed,
+    /// your application can determine whether a room meets its minimum requirements and/or can adjust its behavior
+    /// to fit the physical surroundings.
+    ///
+    /// <see cref="OVRSceneManager"/> and associated classes are deprecated (v65), please use [MR Utility Kit](https://developer.oculus.com/documentation/unity/unity-mr-utility-kit-overview)" instead.
+    /// </remarks>
+    [Obsolete(DeprecationMessage)]
     public static class Classification
     {
         /// <summary>
@@ -282,9 +295,11 @@ public class OVRSceneManager : MonoBehaviour
         public const string GlobalMesh = "GLOBAL_MESH";
 
         /// <summary>
-        /// The list of possible semantic labels.
+        /// The list of all possible semantic labels that can be applied to an <see cref="OVRSceneAnchor"/>.
         /// </summary>
-
+        /// <remarks>
+        /// <see cref="Set"/> exposes this list as a HashSet.
+        /// </remarks>
         public static IReadOnlyList<string> List { get; } = new[]
         {
             Floor,
@@ -309,7 +324,7 @@ public class OVRSceneManager : MonoBehaviour
         };
 
         /// <summary>
-        /// The set of possible semantic labels.
+        /// The set of possible semantic labels that can be applied to an <see cref="OVRSceneAnchor"/>.
         /// </summary>
         /// <remarks>
         /// This is the same as <see cref="List"/> but allows for faster lookup.
@@ -318,8 +333,12 @@ public class OVRSceneManager : MonoBehaviour
     }
 
     /// <summary>
-    /// A container for the set of <see cref="OVRSceneAnchor"/>s representing a room.
+    /// A container for the set of <see cref="OVRSceneAnchor"/>s representing a room's Walls, Floor, and Ceiling as
+    /// <see cref="OVRScenePlane"/>s, which provide detailed geometry for each.
     /// </summary>
+    /// <remarks>
+    /// <see cref="OVRSceneManager"/> and associated classes are deprecated (v65), please use [MR Utility Kit](https://developer.oculus.com/documentation/unity/unity-mr-utility-kit-overview)" instead.
+    /// </remarks>
     [Obsolete("RoomLayoutInformation is obsoleted. For each room's layout information " +
               "(floor, ceiling, walls) see " + nameof(OVRSceneRoom) + ".", false)]
     public class RoomLayoutInformation
@@ -350,17 +369,16 @@ public class OVRSceneManager : MonoBehaviour
         false)]
     public RoomLayoutInformation RoomLayout;
 
-
     #region Private Vars
 
     // We use this to store the request id when attempting to load the scene
-    ulong _sceneCaptureRequestId = ulong.MaxValue;
+    private ulong _sceneCaptureRequestId = ulong.MaxValue;
 
-    OVRCameraRig _cameraRig;
+    private OVRCameraRig _cameraRig;
 
-    int _sceneAnchorUpdateIndex;
+    private int _sceneAnchorUpdateIndex;
 
-    bool _hasLoadBeenRequested;
+    private bool _hasLoadBeenRequested;
 
     #endregion
 
@@ -431,7 +449,7 @@ public class OVRSceneManager : MonoBehaviour
             .Send();
     }
 
-    static void LogResult(OVRAnchor.FetchResult value)
+    private static void LogResult(OVRAnchor.FetchResult value)
     {
         if (((OVRPlugin.Result)value).IsSuccess())
         {
@@ -584,7 +602,7 @@ public class OVRSceneManager : MonoBehaviour
         }
     }
 
-    enum LoadSceneModelResult
+    public enum LoadSceneModelResult
     {
         Success = 0,
         NoSceneModelToLoad = 1,
@@ -592,7 +610,7 @@ public class OVRSceneManager : MonoBehaviour
         FailureUnexpectedError = -2,
     }
 
-    struct Metrics
+    internal struct Metrics
     {
         public int TotalRoomCount;
         public int CandidateRoomCount;
@@ -612,14 +630,14 @@ public class OVRSceneManager : MonoBehaviour
         };
     }
 
-    struct RoomLayoutUuids
+    internal struct RoomLayoutUuids
     {
         public Guid Floor;
         public Guid Ceiling;
         public Guid[] Walls;
     }
 
-    async OVRTask<Metrics> ProcessBatch(List<OVRAnchor> rooms, int startingIndex)
+    private async OVRTask<Metrics> ProcessBatch(List<OVRAnchor> rooms, int startingIndex)
     {
         Log($"Processing batch [{startingIndex}..{rooms.Count - 1}]", gameObject);
 
@@ -725,7 +743,7 @@ public class OVRSceneManager : MonoBehaviour
         return metrics;
     }
 
-    async OVRTask<LoadSceneModelResult> LoadSceneModelAsync()
+    private async OVRTask<LoadSceneModelResult> LoadSceneModelAsync()
     {
         if (!Permission.HasUserAuthorizedPermission(OVRPermissionsRequester.ScenePermission))
         {
@@ -798,7 +816,7 @@ public class OVRSceneManager : MonoBehaviour
         }
     }
 
-    static async OVRTask<(LoadSceneModelResult, int)> FilterByActiveRoom(List<OVRAnchor> rooms,
+    private static async OVRTask<(LoadSceneModelResult, int)> FilterByActiveRoom(List<OVRAnchor> rooms,
         Dictionary<OVRAnchor, RoomLayoutUuids> layouts)
     {
         rooms.Clear();
@@ -865,7 +883,7 @@ public class OVRSceneManager : MonoBehaviour
 
     #region Loading active room(s)
 
-    static bool IsUserInRoom(Vector3 userPosition, OVRAnchor floor, OVRAnchor ceiling)
+    private static bool IsUserInRoom(Vector3 userPosition, OVRAnchor floor, OVRAnchor ceiling)
     {
         // Get floor anchor's pose
         if (!OVRPlugin.TryLocateSpace(floor.Handle, OVRPlugin.GetTrackingOriginType(), out var floorPose))
@@ -907,7 +925,7 @@ public class OVRSceneManager : MonoBehaviour
 
     #endregion
 
-    void DestroyExistingAnchors()
+    private void DestroyExistingAnchors()
     {
         // Remove all the scene entities in memory. Update with scene entities from new query.
         using (new OVRObjectPool.ListScope<OVRSceneAnchor>(out var anchors))
@@ -929,17 +947,23 @@ public class OVRSceneManager : MonoBehaviour
     /// Requests scene capture from the Room Setup.
     /// </summary>
     /// <returns>Returns true if scene capture succeeded, otherwise false.</returns>
-    public bool RequestSceneCapture() => RequestSceneCapture("");
-
-    /// <summary>
-    /// Requests scene capture with specified types of <see cref="OVRSceneAnchor"/>
-    /// </summary>
-    /// <param name="requestedAnchorClassifications">A list of <see cref="OVRSceneManager.Classification"/>.</param>
-    /// <returns>Returns true if scene capture succeeded, otherwise false.</returns>
-    public bool RequestSceneCapture(IEnumerable<string> requestedAnchorClassifications)
+    public bool RequestSceneCapture()
     {
-        CheckIfClassificationsAreValid(requestedAnchorClassifications);
-        return RequestSceneCapture(String.Join(OVRSemanticClassification.LabelSeparator.ToString(), requestedAnchorClassifications));
+#if !UNITY_EDITOR
+        bool result = OVRPlugin.RequestSceneCapture(out _sceneCaptureRequestId);
+        if (!result)
+        {
+            UnexpectedErrorWithSceneCapture?.Invoke();
+        }
+        // When a scene capture has been successfuly requested, silent fall through as it does not imply a successful scene capture
+        return result;
+#else
+        Development.LogWarning(nameof(OVRSceneManager),
+            "Scene Capture does not work over Link.\n"
+            + "Please capture a scene with the HMD in standalone mode, then access the scene model over Link.");
+        UnexpectedErrorWithSceneCapture?.Invoke();
+        return false;
+#endif
     }
 
     /// <summary>
@@ -1072,7 +1096,7 @@ public class OVRSceneManager : MonoBehaviour
     {
         foreach (var sceneAnchor in OVRSceneAnchor.SceneAnchors.Values)
         {
-            sceneAnchor.TryUpdateTransform(true);
+            sceneAnchor.TryUpdateTransform(useCache: true);
 
             if (sceneAnchor.TryGetComponent(out OVRScenePlane plane))
             {
@@ -1093,7 +1117,7 @@ public class OVRSceneManager : MonoBehaviour
         {
             _sceneAnchorUpdateIndex %= OVRSceneAnchor.SceneAnchorsList.Count;
             var anchor = OVRSceneAnchor.SceneAnchorsList[_sceneAnchorUpdateIndex++];
-            anchor.TryUpdateTransform(false);
+            anchor.TryUpdateTransform(useCache: false);
         }
     }
 
@@ -1111,25 +1135,6 @@ public class OVRSceneManager : MonoBehaviour
         }
 
         return roomLayout;
-    }
-
-    private bool RequestSceneCapture(string requestString)
-    {
-#if !UNITY_EDITOR
-        bool result = OVRPlugin.RequestSceneCapture(requestString, out _sceneCaptureRequestId);
-        if (!result)
-        {
-            UnexpectedErrorWithSceneCapture?.Invoke();
-        }
-        // When a scene capture has been successfuly requested, silent fall through as it does not imply a successful scene capture
-        return result;
-#else
-        Development.LogWarning(nameof(OVRSceneManager),
-            "Scene Capture does not work over Link.\n"
-            + "Please capture a scene with the HMD in standalone mode, then access the scene model over Link.");
-        UnexpectedErrorWithSceneCapture?.Invoke();
-        return false;
-#endif
     }
 
     private void OnEnable()
@@ -1151,9 +1156,7 @@ public class OVRSceneManager : MonoBehaviour
         {
             _cameraRig.TrackingSpaceChanged += OnTrackingSpaceChanged;
         }
-
     }
-
 
     private void OnDisable()
     {
@@ -1169,7 +1172,6 @@ public class OVRSceneManager : MonoBehaviour
         {
             _cameraRig.TrackingSpaceChanged -= OnTrackingSpaceChanged;
         }
-
     }
 
     /// <summary>

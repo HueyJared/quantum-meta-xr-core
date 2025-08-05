@@ -34,10 +34,12 @@ using System.Collections.Generic;
 using Assets.OVR.Scripts;
 using Assets.Oculus.VR;
 using Assets.Oculus.VR.Editor;
+using Meta.XR.Editor.Rules;
 using Oculus.VR.Editor;
 
 #if USING_XR_MANAGEMENT && USING_XR_SDK_OCULUS
 using Unity.XR.Oculus;
+using OculusSettings = Unity.XR.Oculus.OculusSettings;
 #endif
 
 /// <summary>
@@ -115,7 +117,7 @@ public class OVRLint : EditorWindow
     GUIStyle mFixIncompleteStyle;
     GUIStyle mFixCompleteStyle;
 
-    [MenuItem("Oculus/Tools/OVR Performance Lint Tool")]
+    [MenuItem("Meta/Tools/OVR Performance Lint Tool")]
     static void Init()
     {
         // Get existing open window or if none, make a new one:
@@ -408,10 +410,6 @@ public class OVRLint : EditorWindow
                 false);
         }
 
-#if USING_XR_SDK_OPENXR
-        AddFix(eRecordType.StaticCommon, -9999, "Unity OpenXR Plugin Detected", "Unity OpenXR Plugin should NOT be used in production when developing Oculus apps. Please uninstall the package, and install the Oculus XR Plugin from the Package Manager.\nWhen using the Oculus XR Plugin, you can enable OpenXR backend for Oculus Plugin through the 'Oculus -> Tools -> OVR Utilities Plugin' menu.", null, null, false);
-#endif
-
         if (!OVRPluginInfo.IsOVRPluginOpenXRActivated() || OVRPluginInfo.IsOVRPluginUnityProvidedActivated())
         {
             AddFix(eRecordType.StaticCommon, -9999, "Set OVRPlugin to Oculus Utilities-provided (OpenXR backend)",
@@ -459,6 +457,7 @@ public class OVRLint : EditorWindow
         }
 #endif
 
+#pragma warning disable CS0618 // Type or member is obsolete
         if ((!PlayerSettings.MTRendering || !PlayerSettings.GetMobileMTRendering(BuildTargetGroup.Android)))
         {
             AddFix(eRecordType.StaticCommon, "Optimize MT Rendering",
@@ -469,6 +468,7 @@ public class OVRLint : EditorWindow
                     PlayerSettings.SetMobileMTRendering(BuildTargetGroup.Android, true);
                 }, null, false, "Fix");
         }
+#pragma warning restore CS0618 // Type or member is obsolete
 
 #if UNITY_ANDROID
         if (!PlayerSettings.use32BitDisplayBuffer)
@@ -506,8 +506,11 @@ public class OVRLint : EditorWindow
         var tier = UnityEngine.Rendering.GraphicsTier.Tier1;
         var tierSettings = UnityEditor.Rendering.EditorGraphicsSettings.GetTierSettings(target, tier);
 
-        if ((tierSettings.renderingPath == RenderingPath.DeferredShading ||
-             tierSettings.renderingPath == RenderingPath.DeferredLighting))
+        var usingDeferred = tierSettings.renderingPath == RenderingPath.DeferredShading;
+#if !UNITY_2022_2_OR_NEWER
+        usingDeferred = usingDeferred || tierSettings.renderingPath == RenderingPath.DeferredLighting;
+#endif
+        if (usingDeferred)
         {
             AddFix(eRecordType.StaticCommon, "Optimize Rendering Path",
                 "For CPU performance, please do not use deferred shading.",
@@ -713,7 +716,7 @@ public class OVRLint : EditorWindow
                 "For GPU performance, please use 4 or fewer VR layers.",
                 delegate(UnityEngine.Object obj, bool last, int selected)
                 {
-                    for (int i = 4; i < OVROverlay.instances.Length; ++i)
+                    for (int i = 4; i < OVROverlay.instances.Count; ++i)
                     {
                         OVROverlay.instances[i].enabled = false;
                     }
@@ -773,20 +776,6 @@ public class OVRLint : EditorWindow
                 "Enabling the occlusion mesh saves substantial GPU resources, generally with no visual impact. Enable unless you have an exceptional use case.",
                 delegate(UnityEngine.Object obj, bool last, int selected) { OVRPlugin.occlusionMesh = true; }, null,
                 false, "Set OVRPlugin.occlusionMesh = true");
-        }
-
-        if (OVRManager.instance != null && !OVRManager.instance.useRecommendedMSAALevel)
-        {
-            AddFix(eRecordType.RuntimeCommon, "Optimize MSAA",
-                "OVRManager can select the optimal antialiasing for the installed hardware at runtime. Recommend enabling this.",
-                delegate(UnityEngine.Object obj, bool last, int selected)
-                {
-                    var ovrManagers = GameObject.FindObjectsByType<OVRManager>(FindObjectsSortMode.None);
-                    foreach (var ovrManager in ovrManagers)
-                    {
-                        ovrManager.useRecommendedMSAALevel = true;
-                    }
-                }, null, true, "Stop Play and Fix");
         }
 
         if (UnityEngine.XR.XRSettings.eyeTextureResolutionScale > 1.5)
@@ -915,6 +904,7 @@ public class OVRLint : EditorWindow
             }
         }
 
+#pragma warning disable CS0618 // Type or member is obsolete
         ScriptingImplementation backend = PlayerSettings.GetScriptingBackend(UnityEditor.BuildTargetGroup.Android);
         if (backend != UnityEditor.ScriptingImplementation.IL2CPP)
         {
@@ -925,6 +915,7 @@ public class OVRLint : EditorWindow
                         UnityEditor.ScriptingImplementation.IL2CPP);
                 }, null, false, "Fix");
         }
+#pragma warning restore CS0618 // Type or member is obsolete
 
         var monoBehaviours = GameObject.FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None);
         System.Type effectBaseType = System.Type.GetType("UnityStandardAssets.ImageEffects.PostEffectsBase");
@@ -985,14 +976,13 @@ public class OVRLint : EditorWindow
                 }, null, false, "Disable Projectors");
         }
 
-        if (EditorUserBuildSettings.androidBuildSubtarget != MobileTextureSubtarget.ASTC &&
-            EditorUserBuildSettings.androidBuildSubtarget != MobileTextureSubtarget.ETC2)
+        if (!OptimizeTextureCompression.IsDone(BuildTargetGroup.Android))
         {
-            AddFix(eRecordType.StaticAndroid, "Optimize Texture Compression",
-                "For GPU performance, please use ASTC or ETC2.",
+            AddFix(eRecordType.StaticAndroid, OptimizeTextureCompression.Title,
+                OptimizeTextureCompression.ComputeDescriptionMessage(BuildTargetGroup.Android),
                 delegate(UnityEngine.Object obj, bool last, int selected)
                 {
-                    EditorUserBuildSettings.androidBuildSubtarget = MobileTextureSubtarget.ETC2;
+                    OptimizeTextureCompression.Fix(BuildTargetGroup.Android);
                 }, null, false, "Fix");
         }
 

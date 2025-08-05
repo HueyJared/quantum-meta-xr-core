@@ -1,3 +1,7 @@
+/// NOTE: This shader is designed to work with Premultiplied Alpha enabled.
+/// It multiplies the RGB channel by Alpha internally, so ensure that Premultiplied Alpha remains enabled in the project settings.
+/// Premultiplied Alpha can be enabled by setting OVRManager.eyeFovPremultipliedAlphaModeEnabled to true.
+
 Shader "Oculus/SelectivePassthrough"
 {
     Properties
@@ -8,8 +12,6 @@ Shader "Oculus/SelectivePassthrough"
 
         [Header(DepthTest)]
         [Enum(UnityEngine.Rendering.CompareFunction)] _ZTest("ZTest", Float) = 4 //"LessEqual"
-        [Enum(UnityEngine.Rendering.BlendOp)] _BlendOpColor("Blend Color", Float) = 2 //"ReverseSubtract"
-        [Enum(UnityEngine.Rendering.BlendOp)] _BlendOpAlpha("Blend Alpha", Float) = 3 //"Min"
     }
     SubShader
     {
@@ -20,12 +22,12 @@ Shader "Oculus/SelectivePassthrough"
         {
             ZWrite Off
             ZTest[_ZTest]
-            BlendOp[_BlendOpColor], [_BlendOpAlpha]
-            Blend Zero One, One One
+            BlendOp Add
+            Blend Zero SrcAlpha
 
             CGPROGRAM
-// Upgrade NOTE: excluded shader from DX11; has structs without semantics (struct v2f members center)
-//#pragma exclude_renderers d3d11
+            // Upgrade NOTE: excluded shader from DX11; has structs without semantics (struct v2f members center)
+            //#pragma exclude_renderers d3d11
             #pragma vertex vert
             #pragma fragment frag
 
@@ -36,12 +38,14 @@ Shader "Oculus/SelectivePassthrough"
                 float4 vertex : POSITION;
                 float2 uv : TEXCOORD0;
                 float3 normal : NORMAL;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
             struct v2f
             {
                 float2 uv : TEXCOORD0;
                 float4 vertex : SV_POSITION;
+                UNITY_VERTEX_OUTPUT_STEREO
             };
 
             sampler2D _MainTex;
@@ -52,6 +56,9 @@ Shader "Oculus/SelectivePassthrough"
             v2f vert(appdata v)
             {
                 v2f o;
+                UNITY_SETUP_INSTANCE_ID(v);
+                UNITY_INITIALIZE_OUTPUT(v2f, o);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
                 o.vertex = UnityObjectToClipPos(v.vertex + v.normal * _Inflation);
                 float4 origin = mul(unity_ObjectToWorld, float4(0.0, 0.0, 0.0, 1.0));
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);

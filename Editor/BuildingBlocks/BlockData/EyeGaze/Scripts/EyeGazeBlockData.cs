@@ -28,6 +28,14 @@ namespace Meta.XR.BuildingBlocks.Editor
 {
     public class EyeGazeBlockData : BlockData
     {
+        internal override IReadOnlyCollection<InstallationStepInfo> InstallationSteps =>
+            new List<InstallationStepInfo>
+            {
+                new(Utils.GetBlockData(BlockDataIds.CameraRig), "Collects the reference of {0}."),
+                new(Prefab, "Instantiates left and right eyes GameObject from {0} and makes them child of CameraRig's left eye anchor and right eye anchor respectively."),
+                new(null, $"Renames the instantiated left and right eyes to <b>{Utils.BlockPublicTag} {BlockName} {OVREyeGaze.EyeId.Left.ToString()}</b> and <b>{Utils.BlockPublicTag} {BlockName} {OVREyeGaze.EyeId.Right.ToString()}</b>.")
+            };
+
         protected override List<GameObject> InstallRoutine(GameObject selectedGameObject)
         {
             var cameraRigBB = Utils.GetBlocksWithType<OVRCameraRig>().First();
@@ -47,13 +55,12 @@ namespace Meta.XR.BuildingBlocks.Editor
             gameObject.SetActive(true);
             gameObject.name = $"{Utils.BlockPublicTag} {BlockName} {eye.ToString()}";
             Undo.RegisterCreatedObjectUndo(gameObject, $"Create {eye.ToString()} eye.");
-            Undo.SetTransformParent(gameObject.transform, parent, true, $"{eye.ToString()} eye parent");
+            Undo.SetTransformParent(gameObject.transform, parent, false, $"{eye.ToString()} eye parent");
 
             var eyeGaze = gameObject.GetComponentInChildren<OVREyeGaze>();
             if (eyeGaze == null)
             {
-                throw new InvalidOperationException(
-                    "The instantiated prefab should contain a OVREyeGaze component.");
+                throw new InvalidOperationException("The instantiated prefab should contain a OVREyeGaze component.");
             }
 
             eyeGaze.Eye = eye;

@@ -18,15 +18,23 @@
  * limitations under the License.
  */
 
-using System.Collections.Generic;
-using UnityEditor;
 using System;
+using System.Collections.Generic;
 using System.Linq;
-using Meta.XR.Editor.StatusMenu;
+using System.Threading.Tasks;
+using Meta.XR.Editor.Id;
+using Meta.XR.Editor.Settings;
+using Meta.XR.Editor.ToolingSupport;
 using Meta.XR.Editor.UserInterface;
+using UnityEditor;
 using UnityEngine;
-using Styles = Meta.XR.Editor.UserInterface.Styles;
 using static Meta.XR.Editor.UserInterface.Styles.Colors;
+using Styles = Meta.XR.Editor.UserInterface.Styles;
+using Meta.XR.Guides.Editor;
+
+public abstract class UPSTGuidedSetup : GuidedSetup
+{
+}
 
 /// <summary>
 /// Core System for the OVRProjectSetup Tool
@@ -53,26 +61,23 @@ public static class OVRProjectSetup
         Physics = 4,
         Packages = 5,
         Features = 6,
-        Miscellaneous = 7
+        Miscellaneous = 7,
+        Headset = 8,
+    }
+
+    [Flags]
+    public enum TaskTags
+    {
+        None = 0,
+        HeavyProcessing = 1,
+        RegenerateAndroidManifest = 2,
+        ManuallyFixable = 4,
     }
 
     private static readonly OVRConfigurationTaskRegistry _principalRegistry;
 
     internal static OVRConfigurationTaskRegistry Registry { get; private set; }
     internal static OVRConfigurationTaskProcessorQueue ProcessorQueue { get; }
-
-    internal const string KeyPrefix = "OVRProjectSetup";
-    internal static OVRProjectSetupSettingBool Enabled;
-    internal static OVRProjectSetupSettingBool RequiredThrowErrors;
-
-    internal static readonly OVRProjectSetupSettingBool AllowLogs =
-        new OVRProjectSetupProjectSettingBool("AllowLogs", false, "Log outstanding issues");
-
-    internal static readonly OVRProjectSetupSettingBool ShowStatusIcon =
-        new OVRProjectSetupProjectSettingBool("ShowStatusIcon", true, "Show Status Icon");
-
-    internal static readonly OVRProjectSetupSettingBool ProduceReportOnBuild =
-        new OVRProjectSetupProjectSettingBool("ProduceReportOnBuild", false, "Produce Report on Build");
 
     private static readonly HashSet<BuildTargetGroup> SupportedPlatforms = new HashSet<BuildTargetGroup>
         { BuildTargetGroup.Android, BuildTargetGroup.Standalone };
@@ -83,33 +88,30 @@ public static class OVRProjectSetup
     internal static readonly TextureContent StatusIcon = TextureContent.CreateContent("ovr_icon_upst.png",
         OVRProjectSetupUtils.ProjectSetupToolIcons, $"Open {PublicName}");
 
-    private const string DocumentationUrl ="https://developer.oculus.com/documentation/unity/unity-upst-overview";
+    private const string DocumentationUrl = "https://developer.oculus.com/documentation/unity/unity-upst-overview";
 
 
-    internal static Item Item = new Item()
+    internal static ToolDescriptor ToolDescriptor = new ToolDescriptor
     {
         Name = PublicName,
-        Color = Styles.Colors.BrightGray,
+        MenuDescription = "Setup your project",
+        MqdhCategoryId = "482296384788650",
+        Color = BrightGray,
         Icon = StatusIcon,
         InfoTextDelegate = ComputeInfoText,
         PillIcon = ComputePillIcon,
         OnClickDelegate = OnStatusMenuClick,
         Order = 0,
-        HeaderIcons = new List<Item.HeaderIcon>()
+        AddToStatusMenu = true,
+        Documentation = new List<Documentation>
         {
-            new Item.HeaderIcon()
+            new Documentation
             {
-                TextureContent = Styles.Contents.ConfigIcon,
-                Color = LightGray,
-                Action = OVRProjectSetupDrawer.ShowSettingsMenu
-            },
-            new Item.HeaderIcon()
-            {
-                TextureContent = Styles.Contents.DocumentationIcon,
-                Color = LightGray,
-                Action = () => Application.OpenURL(DocumentationUrl)
-            },
-        }
+                Title = PublicName,
+                Url = DocumentationUrl
+            }
+        },
+        BuildOptionsMenuDelegate = OVRProjectSetupDrawer.BuildSettingsMenu
     };
 
     static OVRProjectSetup()
@@ -120,18 +122,37 @@ public static class OVRProjectSetup
         RestoreRegistry();
 
         ProcessorQueue.OnProcessorCompleted += RefreshBuildStatusMenuSubText;
-        var statusItem = new Item()
-        {
-            Name = OVRProjectSetupUtils.ProjectSetupToolPublicName,
-            Color = Utils.HexToColor("#c4c4c4"),
-            Icon = TextureContent.CreateContent("ovr_icon_upst.png", OVRProjectSetupUtils.ProjectSetupToolIcons),
-            InfoTextDelegate = ComputeInfoText,
-            PillIcon = ComputePillIcon,
-            OnClickDelegate = OnStatusMenuClick,
-            Order = 0
-        };
-        StatusMenu.RegisterItem(statusItem);
     }
+
+    internal static Setting<bool> Enabled;
+    internal static Setting<bool> RequiredThrowErrors;
+
+    internal static readonly Setting<bool> AllowLogs =
+        new OVRProjectSetupSettings.SettingBool
+        {
+            Owner = ToolDescriptor,
+            Uid = "AllowLogs",
+            Label = "Log outstanding issues",
+            Default = false
+        };
+
+    internal static readonly Setting<bool> ProduceReportOnBuild =
+        new OVRProjectSetupSettings.SettingBool
+        {
+            Owner = ToolDescriptor,
+            Uid = "ProduceReportOnBuild",
+            Label = "Produce Report on Build",
+            Default = false
+        };
+
+    internal static readonly Setting<bool> EnableNotifications =
+        new OVRProjectSetupSettings.SettingBool
+        {
+            Owner = ToolDescriptor,
+            Uid = "NotificationsScheduler.EnableNotifications",
+            Label = "Enable Notifications",
+            Default = true
+        };
 
     private static string _statusMenuSubText;
     private static OVRConfigurationTaskUpdaterSummary _latestSummary;
@@ -140,24 +161,31 @@ public static class OVRProjectSetup
     {
         var updater = processor as OVRConfigurationTaskUpdater;
         var summary = updater?.Summary;
-        _statusMenuSubText = summary?.ComputeNoticeMessage();
+        _statusMenuSubText = summary?.ComputeInfoMessage();
         _latestSummary = summary;
     }
 
-    private static (string, Color?) ComputeInfoText() => (_statusMenuSubText, null);
+    private static (string, Color?) ComputeInfoText() => _latestSummary?.HighestFixLevel switch
+    {
+        TaskLevel.Optional => (_statusMenuSubText, InfoColor),
+        TaskLevel.Recommended => (_statusMenuSubText, WarningColor),
+        TaskLevel.Required => (_statusMenuSubText, ErrorColor),
+        _ => (null, null)
+    };
 
-    private static (TextureContent, Color?) ComputePillIcon()
+    private static (TextureContent, Color?, bool) ComputePillIcon()
     {
         return _latestSummary?.HighestFixLevel switch
         {
-            OVRProjectSetup.TaskLevel.Optional => (OVRProjectSetupDrawer.Styles.Contents.InfoIcon, InfoColor),
-            OVRProjectSetup.TaskLevel.Recommended => (OVRProjectSetupDrawer.Styles.Contents.WarningIcon, WarningColor),
-            OVRProjectSetup.TaskLevel.Required => (OVRProjectSetupDrawer.Styles.Contents.ErrorIcon, ErrorColor),
-            _ => (null, null)
+            TaskLevel.Optional => (Styles.Contents.InfoIcon, InfoColor, true),
+            TaskLevel.Recommended => (Styles.Contents.ErrorIcon, WarningColor,
+                true),
+            TaskLevel.Required => (Styles.Contents.ErrorIcon, ErrorColor, true),
+            _ => (null, null, false)
         };
     }
 
-    private static void OnStatusMenuClick(Item.Origins origin)
+    private static void OnStatusMenuClick(Origins origin)
     {
         OVRProjectSetupSettingsProvider.OpenSettingsWindow(origin);
     }
@@ -165,19 +193,44 @@ public static class OVRProjectSetup
     internal static void SetupTemporaryRegistry()
     {
         Registry = new OVRConfigurationTaskRegistry();
-        Enabled = new OVRProjectSetupConstSettingBool("Enabled", true, "Enabled");
-        RequiredThrowErrors =
-            new OVRProjectSetupConstSettingBool("RequiredThrowErrors", false, "Required throw errors");
+        Enabled = new ConstSetting<bool>
+        {
+            Owner = ToolDescriptor,
+            Uid = "Enabled",
+            Default = true,
+            Label = "Enabled"
+        };
+        RequiredThrowErrors = new ConstSetting<bool>
+        {
+            Owner = ToolDescriptor,
+            Uid = "RequiredThrowErrors",
+            Default = false,
+            Label = "Required throw errors"
+        };
         OVRProjectSetupUpdater.SetupTemporaryRegistry();
     }
 
     internal static void RestoreRegistry()
     {
         Registry = _principalRegistry;
+
         Enabled =
-        new OVRProjectSetupConstSettingBool("Enabled", true, "Enabled");
-        RequiredThrowErrors =
-            new OVRProjectSetupProjectSettingBool("RequiredThrowErrors", false, "Required throw errors");
+        new ConstSetting<bool>()
+        {
+            Owner = ToolDescriptor,
+            Uid = "Enabled",
+            Default = true,
+            Label = "Enabled"
+        };
+
+        RequiredThrowErrors = new OVRProjectSetupSettings.SettingBool
+        {
+            Owner = ToolDescriptor,
+            Uid = "RequiredThrowErrors",
+            Default = false,
+            Label = "Required throw errors"
+        };
+
         OVRProjectSetupUpdater.RestoreRegistry();
     }
 
@@ -187,14 +240,14 @@ public static class OVRProjectSetup
         {
             if (href == OVRConfigurationTask.ConsoleLinkHref)
             {
-                OVRProjectSetupSettingsProvider.OpenSettingsWindow(Item.Origins.Console);
+                OVRProjectSetupSettingsProvider.OpenSettingsWindow(Origins.Console);
             }
         }
     }
 
-    internal static IEnumerable<OVRConfigurationTask> GetTasks(BuildTargetGroup buildTargetGroup, bool refresh)
+    internal static IEnumerable<OVRConfigurationTask> GetTasks(BuildTargetGroup buildTargetGroup)
     {
-        return Registry.GetTasks(buildTargetGroup, refresh);
+        return Registry.GetValidTasks(buildTargetGroup);
     }
 
     /// <summary>
@@ -207,9 +260,43 @@ public static class OVRProjectSetup
     /// <param name="task">The task that will get registered to the Setup Tool.</param>
     /// <exception cref="ArgumentException">Possible causes :
     /// - a task with the same unique ID already has been registered (conflict in hash generated from description message).</exception>
-    internal static void AddTask(OVRConfigurationTask task)
+    internal static void RegisterTask(OVRConfigurationTask task)
     {
         Registry.AddTask(task);
+    }
+
+    internal static OVRConfigurationTask RegisterTask(TaskGroup group,
+        Func<BuildTargetGroup, bool> isDone,
+        BuildTargetGroup platform = BuildTargetGroup.Unknown,
+        TaskTags tags = TaskTags.None,
+        Action<BuildTargetGroup> fix = null,
+        TaskLevel level = TaskLevel.Recommended,
+        Func<BuildTargetGroup, TaskLevel> conditionalLevel = null,
+        string message = null,
+        Func<BuildTargetGroup, string> conditionalMessage = null,
+        string fixMessage = null,
+        Func<BuildTargetGroup, string> conditionalFixMessage = null,
+        string url = null,
+        Func<BuildTargetGroup, string> conditionalUrl = null,
+        UPSTGuidedSetup manualSetup = null,
+        Func<BuildTargetGroup, UPSTGuidedSetup> conditionalManualSetup = null,
+        bool validity = true,
+        Func<BuildTargetGroup, bool> conditionalValidity = null,
+        bool fixAutomatic = true
+    )
+    {
+        var optionalLevel =
+            OptionalLambdaType<BuildTargetGroup, TaskLevel>.Create(level, conditionalLevel, true);
+        var optionalMessage = OptionalLambdaType<BuildTargetGroup, string>.Create(message, conditionalMessage, true);
+        var optionalFixMessage =
+            OptionalLambdaType<BuildTargetGroup, string>.Create(fixMessage, conditionalFixMessage, true);
+        var optionalUrl = OptionalLambdaType<BuildTargetGroup, string>.Create(url, conditionalUrl, true);
+        var optionalValidity = OptionalLambdaType<BuildTargetGroup, bool>.Create(validity, conditionalValidity, true);
+        var optionalManualSetup = OptionalLambdaType<BuildTargetGroup, UPSTGuidedSetup>.Create(manualSetup, conditionalManualSetup, true);
+        var rule = new OVRConfigurationTask(group, tags, platform, isDone, fix, optionalLevel, optionalMessage,
+            optionalFixMessage, optionalUrl, optionalManualSetup, optionalValidity, fixAutomatic);
+        RegisterTask(rule);
+        return rule;
     }
 
     /// <summary>
@@ -227,6 +314,7 @@ public static class OVRProjectSetup
     /// <param name="platform">Platform for which this Configuration Task applies. Use "Unknown" for any.</param>
     /// <param name="fix">Delegate that validates the Configuration Task.</param>
     /// <param name="level">Severity (or behaviour) of the Configuration Task.</param>
+    /// <param name="tags">Tags provide additional metadata about the task. They may adjust the way the task is being processed..</param>
     /// <param name="conditionalLevel">Use this delegate for more control or complex behaviours over the level parameter.</param>
     /// <param name="message">Description of the Configuration Task.</param>
     /// <param name="conditionalMessage">Use this delegate for more control or complex behaviours over the message parameter.</param>
@@ -236,6 +324,7 @@ public static class OVRProjectSetup
     /// <param name="conditionalUrl">Use this delegate for more control or complex behaviours over the url parameter.</param>
     /// <param name="validity">Checks if the task is valid. If not, it will be ignored by the Setup Tool.</param>
     /// <param name="conditionalValidity">Use this delegate for more control or complex behaviours over the validity parameter.</param>
+    /// <param name="fixAutomatic"></param>
     /// <exception cref="ArgumentNullException">Possible causes :
     /// - If either message or conditionalMessage do not provide a valid non null string
     /// - isDone is null
@@ -244,32 +333,28 @@ public static class OVRProjectSetup
     /// - group is set to "All". This category is not meant to be used to describe a task.
     /// - a task with the same unique ID already has been registered (conflict in hash generated from description message).</exception>
     public static void AddTask(
-        OVRProjectSetup.TaskGroup group,
-        Func<BuildTargetGroup, bool> isDone,
+        TaskGroup group,
+        Func<BuildTargetGroup, bool> isDone = null,
         BuildTargetGroup platform = BuildTargetGroup.Unknown,
+        TaskTags tags = TaskTags.None,
         Action<BuildTargetGroup> fix = null,
-        OVRProjectSetup.TaskLevel level = OVRProjectSetup.TaskLevel.Recommended,
-        Func<BuildTargetGroup, OVRProjectSetup.TaskLevel> conditionalLevel = null,
+        TaskLevel level = TaskLevel.Recommended,
+        Func<BuildTargetGroup, TaskLevel> conditionalLevel = null,
         string message = null,
         Func<BuildTargetGroup, string> conditionalMessage = null,
         string fixMessage = null,
         Func<BuildTargetGroup, string> conditionalFixMessage = null,
         string url = null,
         Func<BuildTargetGroup, string> conditionalUrl = null,
+        UPSTGuidedSetup manualSetup = null,
+        Func<BuildTargetGroup, UPSTGuidedSetup> conditionalManualSetup = null,
         bool validity = true,
-        Func<BuildTargetGroup, bool> conditionalValidity = null
+        Func<BuildTargetGroup, bool> conditionalValidity = null,
+        bool fixAutomatic = true
     )
-    {
-        var optionalLevel =
-            OptionalLambdaType<BuildTargetGroup, OVRProjectSetup.TaskLevel>.Create(level, conditionalLevel, true);
-        var optionalMessage = OptionalLambdaType<BuildTargetGroup, string>.Create(message, conditionalMessage, true);
-        var optionalFixMessage =
-            OptionalLambdaType<BuildTargetGroup, string>.Create(fixMessage, conditionalFixMessage, true);
-        var optionalUrl = OptionalLambdaType<BuildTargetGroup, string>.Create(url, conditionalUrl, true);
-        var optionalValidity = OptionalLambdaType<BuildTargetGroup, bool>.Create(validity, conditionalValidity, true);
-        AddTask(new OVRConfigurationTask(group, platform, isDone, fix, optionalLevel, optionalMessage,
-            optionalFixMessage, optionalUrl, optionalValidity));
-    }
+        => RegisterTask(group, isDone, platform, tags, fix, level, conditionalLevel, message, conditionalMessage,
+            fixMessage, conditionalFixMessage, url, conditionalUrl, manualSetup, conditionalManualSetup,
+            validity, conditionalValidity, fixAutomatic);
 
     internal static bool IsPlatformSupported(BuildTargetGroup buildTargetGroup)
     {
@@ -286,6 +371,11 @@ public static class OVRProjectSetup
 
     private const int LoopExitCount = 4;
 
+    public static Task FixAllAsync(BuildTargetGroup buildTargetGroup)
+    {
+        return FixTasksAsync(buildTargetGroup);
+    }
+
     internal static void FixTasks(
         BuildTargetGroup buildTargetGroup,
         Func<IEnumerable<OVRConfigurationTask>, List<OVRConfigurationTask>> filter = null,
@@ -296,6 +386,16 @@ public static class OVRProjectSetup
         var fixer = new OVRConfigurationTaskFixer(Registry, buildTargetGroup, filter, logMessages, blocking,
             onCompleted);
         ProcessorQueue.Request(fixer);
+    }
+
+    internal static Task<OVRConfigurationTaskProcessor> FixTasksAsync(
+        BuildTargetGroup buildTargetGroup,
+        Func<IEnumerable<OVRConfigurationTask>, List<OVRConfigurationTask>> filter = null,
+        LogMessages logMessages = LogMessages.Disabled)
+    {
+        var fixer = new OVRConfigurationTaskFixer(Registry, buildTargetGroup, filter, logMessages, false, null);
+        ProcessorQueue.Request(fixer);
+        return Task.Run(fixer.WaitForCompletion);
     }
 
     internal static void FixTask(
@@ -324,5 +424,15 @@ public static class OVRProjectSetup
         var updater =
             new OVRConfigurationTaskUpdater(Registry, buildTargetGroup, filter, logMessages, blocking, onCompleted);
         ProcessorQueue.Request(updater);
+    }
+
+    internal static Task<OVRConfigurationTaskProcessor> UpdateTasksAsync(
+        BuildTargetGroup buildTargetGroup,
+        Func<IEnumerable<OVRConfigurationTask>, List<OVRConfigurationTask>> filter = null,
+        LogMessages logMessages = LogMessages.Disabled)
+    {
+        var updater = new OVRConfigurationTaskUpdater(Registry, buildTargetGroup, filter, logMessages, false, null);
+        ProcessorQueue.Request(updater);
+        return Task.Run(updater.WaitForCompletion);
     }
 }

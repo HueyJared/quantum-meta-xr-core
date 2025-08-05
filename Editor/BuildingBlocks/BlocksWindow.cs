@@ -27,24 +27,23 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
-using Meta.XR.Editor.StatusMenu;
+using Assets.Oculus.VR.Editor;
+using Meta.XR.Editor.Id;
 using Meta.XR.Editor.Tags;
+using Meta.XR.Editor.ToolingSupport;
 using Meta.XR.Editor.UserInterface;
 using UnityEditor;
 using UnityEngine;
-using static Meta.XR.Editor.UserInterface.Styles;
+using Meta.XR.Editor.Settings;
 using static Meta.XR.Editor.UserInterface.Styles.Colors;
 using static Meta.XR.Editor.UserInterface.Styles.Constants;
-using static Meta.XR.Editor.UserInterface.Styles.Contents;
 using static Meta.XR.Editor.UserInterface.Utils;
 using Object = UnityEngine.Object;
 
 namespace Meta.XR.BuildingBlocks.Editor
 {
-    public class BuildingBlocksWindow : EditorWindow
+    public partial class BuildingBlocksWindow : EditorWindow
     {
-        private const string MenuPath = "Oculus/Tools/Building Blocks";
-
         private const int MenuPriority = 2;
         private const string WindowName = Utils.BlocksPublicName;
 
@@ -54,21 +53,32 @@ namespace Meta.XR.BuildingBlocks.Editor
         private const string DragAndDropBlockThumbnailLabel = "blockThumbnail";
 #endif // OVR_BB_DRAGANDDROP
 
-        private static readonly GUIContent Description =
+        internal static readonly GUIContent Description =
             new GUIContent("<b>Building Blocks</b> helps you get up and running faster thanks to a library of XR capabilities" +
                            " that you can simply drag and drop into your project." +
                            $"\n• Drag and drop any <b>Building Block</b> into your scene." +
                            $"\n• You can drag and drop a <b>Building Block</b> directly into an existing <b>{nameof(GameObject)}</b> when relevant." +
-                           $"\n• You can use multiple blocks to enable more XR capabilities.");
+                           $"\n• You can use multiple blocks to enable more XR capabilities." +
+                           $"\n• Click on a <b>Building Block</b> to see more information.");
 
         private Vector2 _scrollPosition;
 
+        private float _horizontalPageRatio;
+        private static List<BlockBaseData> _currentBlockList = new();
+
         private AnimatedContent _outline = null;
         private AnimatedContent _tutorial = null;
-        private static readonly OVRProjectSetupSettingBool _tutorialCompleted =
-            new OVRProjectSetupUserSettingBool("BuildingBlocksTutorialCompleted", false);
+
+        private static readonly CustomBool TutorialCompleted =
+            new UserBool()
+            {
+                Owner = Utils.ToolDescriptor,
+                Uid = "TutorialCompleted",
+                OldKey = "OVRProjectSetup.BuildingBlocksTutorialCompleted",
+                Default = false
+            };
         private static bool _shouldShowTutorial;
-        private bool _isHoveringHotControl;
+
 
         private static readonly HashSet<Tag> TagSearch = new();
         private static string _filterSearch = "";
@@ -78,25 +88,36 @@ namespace Meta.XR.BuildingBlocks.Editor
         private readonly Repainter _repainter = new();
         private readonly Dimensions _dimensions = new();
 
+        private const string SortTypeAlphabetically = "Alphabetically";
+        private const string SortTypeMostUsed = "My recently used";
+        private const string SortTypeMostPopular = "Most popular";
+        private static string[] _sortTypes = { SortTypeMostPopular, SortTypeAlphabetically, SortTypeMostUsed };
+        private static int _selectedSortTypeIndex;
+
         private class Repainter
         {
             private bool NeedsRepaint { get; set; }
+            private bool NeedsFocus { get; set; }
             private Vector2 MousePosition { get; set; }
+            private EditorWindow _lastWindowAssessed;
 
             public void Assess(EditorWindow window)
             {
-                if (Event.current.type != EventType.Layout)
-                {
-                    return;
-                }
+                if (window == null) return;
+                if (Event.current != null && Event.current.type != EventType.Layout) return;
+
+                _lastWindowAssessed = window;
 
                 var fullRect = new Rect(0, 0, window.position.width, window.position.height);
-                var isMoving = Event.current.mousePosition != MousePosition;
-                MousePosition = Event.current.mousePosition;
-                var isMovingOver = fullRect.Contains(Event.current.mousePosition);
-                if (isMoving && isMovingOver)
+                if (Event.current != null)
                 {
-                    NeedsRepaint = true;
+                    var isMoving = Event.current.mousePosition != MousePosition;
+                    MousePosition = Event.current.mousePosition;
+                    var isMovingOver = fullRect.Contains(Event.current.mousePosition);
+                    if (isMoving && isMovingOver)
+                    {
+                        NeedsRepaint = true;
+                    }
                 }
 
                 if (NeedsRepaint)
@@ -104,20 +125,45 @@ namespace Meta.XR.BuildingBlocks.Editor
                     window.Repaint();
                     NeedsRepaint = false;
                 }
+
+                if (NeedsFocus)
+                {
+                    window.Focus();
+                    NeedsFocus = false;
+                }
             }
 
-            public void RequestRepaint()
+            public void RequestRepaint(bool force = false)
             {
                 NeedsRepaint = true;
+                if (force)
+                {
+                    Assess(_lastWindowAssessed);
+                }
+            }
+
+            public void RequestFocus()
+            {
+                NeedsFocus = true;
+            }
+
+            public void OnDisable()
+            {
+                NeedsFocus = false;
+                NeedsRepaint = false;
+                _lastWindowAssessed = null;
             }
         }
 
-        private class Dimensions
+        internal class Dimensions
         {
             public int WindowWidth { get; private set; }
             public int WindowHeight { get; private set; }
             public int ExpectedThumbnailWidth { get; private set; }
             public int ExpectedThumbnailHeight { get; private set; }
+            public int ExpectedCollectionThumbnailWidth { get; private set; }
+            public int ExpectedCollectionThumbnailHeight { get; private set; }
+            public int CollectionNumberOfColumn { get; private set; }
             public int NumberOfColumns { get; private set; }
 
             private int _previousThumbnailWidth;
@@ -144,35 +190,46 @@ namespace Meta.XR.BuildingBlocks.Editor
                 if (NumberOfColumns < 1) NumberOfColumns = 1;
                 var marginToRemove = NumberOfColumns * Margin;
 
-                ExpectedThumbnailWidth = (int)Mathf.FloorToInt((scrollableAreaWidth - marginToRemove) / NumberOfColumns);
-                ExpectedThumbnailHeight = (int)Mathf.FloorToInt(ExpectedThumbnailWidth / Styles.Constants.ThumbnailRatio);
+                ExpectedThumbnailWidth = Mathf.FloorToInt((scrollableAreaWidth - marginToRemove) / NumberOfColumns);
+                ExpectedThumbnailHeight = Mathf.FloorToInt(ExpectedThumbnailWidth / Styles.Constants.ThumbnailRatio);
                 if (ExpectedThumbnailWidth != _previousThumbnailWidth || ExpectedThumbnailHeight != _previousThumbnailHeight)
                 {
                     _previousThumbnailWidth = ExpectedThumbnailWidth;
                     _previousThumbnailHeight = ExpectedThumbnailHeight;
-                    OVREditorUtils.TweenHelper.Reset();
                 }
+
+                var collectionWidth = Styles.Constants.IdealCollectionWidth;
+                var collectionAreaWidth = windowWidth - LargeMargin * 3;
+                CollectionNumberOfColumn = Mathf.FloorToInt((float)collectionAreaWidth / collectionWidth);
+                if (CollectionNumberOfColumn < 1) CollectionNumberOfColumn = 1;
+
+                ExpectedCollectionThumbnailWidth = Mathf.FloorToInt((float)(collectionAreaWidth - Margin) / CollectionNumberOfColumn);
+                ExpectedCollectionThumbnailHeight = Mathf.FloorToInt(ExpectedCollectionThumbnailWidth / Styles.Constants.CollectionDivRatio);
             }
         }
 
-        [MenuItem(MenuPath, false, MenuPriority)]
-        private static void ShowWindow()
-        {
-            ShowWindow(Item.Origins.Menu);
-        }
+        internal static void ShowWindow(Origins origin, IIdentified originData, bool showDetailPane = false, BlockData data = null)
 
-        internal static void ShowWindow(Item.Origins origin)
         {
             var window = GetWindow<BuildingBlocksWindow>(WindowName);
             window.minSize = new Vector2(800, 400);
 
             OVRTelemetry.Start(OVRTelemetryConstants.BB.MarkerId.OpenWindow)
                 .AddAnnotation(OVRTelemetryConstants.BB.AnnotationType.ActionTrigger, origin.ToString())
+                .AddAnnotation(OVRTelemetryConstants.BB.AnnotationType.BlocksCount, _blockList?.Count ?? 0)
                 .Send();
+
+            if (showDetailPane)
+            {
+                OVRPlatformTool.EditorCoroutine.Start(window.ToggleDetailPane(data, origin, originData));
+            }
         }
 
         private void OnGUI()
         {
+            // To get mouse position relative to base window.
+            CurrentMousePosition = Event.current.mousePosition;
+
             if (Event.current.type == EventType.MouseMove)
             {
                 _repainter.RequestRepaint();
@@ -180,8 +237,6 @@ namespace Meta.XR.BuildingBlocks.Editor
             }
 
             OnHeaderGUI();
-
-            _isHoveringHotControl = false;
 
             _dimensions.Refresh(this);
 
@@ -196,7 +251,7 @@ namespace Meta.XR.BuildingBlocks.Editor
 
         private static void OnHeaderGUI()
         {
-            Utils.Item.DrawHeader();
+            Utils.ToolDescriptor.DrawHeaderFromWindow(Origins.Self);
 
             if (!OVREditorUtils.IsUnityVersionCompatible())
             {
@@ -208,28 +263,43 @@ namespace Meta.XR.BuildingBlocks.Editor
                 }
             }
 
-            EditorGUILayout.BeginHorizontal(GUIStyles.DialogBox);
-            EditorGUILayout.LabelField(DialogIcon, GUIStyles.DialogIconStyle, GUILayout.Width(GUIStyles.DialogIconStyle.fixedWidth));
-            EditorGUILayout.BeginVertical();
-            EditorGUILayout.LabelField(Description, GUIStyles.DialogTextStyle);
-            EditorGUILayout.EndVertical();
-            EditorGUILayout.EndHorizontal();
+            Utils.ToolDescriptor.DrawDescriptionHeader(Description.text, Origins.Self);
 
             EditorGUILayout.Space();
         }
 
-
-        public static void ShowSettingsMenu()
+        public static void BuildSettingsMenu(GenericMenu menu)
         {
-            var menu = new GenericMenu();
+            if (ValidCollections)
+            {
+                SkipCollectionOnStart.DrawForMenu(menu, Origins.HeaderIcons, Utils.ToolDescriptor);
+            }
+        }
+
+        internal static void OnUserSettingsGUI(Origins origin, string searchContext)
+        {
+            Utils.ToolDescriptor.DrawButton(null, false, true, origin);
+
+            EditorGUILayout.Space();
+
+            EditorGUILayout.LabelField("General", EditorStyles.boldLabel);
+            Utils.ToolDescriptor.ShowOverview.DrawForGUI(origin, Utils.ToolDescriptor);
+
+            if (ValidCollections)
+            {
+                SkipCollectionOnStart.DrawForGUI(origin, Utils.ToolDescriptor);
+            }
+
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("Blocks Filtering", EditorStyles.boldLabel);
             foreach (var tag in Tag.Registry)
             {
                 if (tag.Behavior.ToggleableVisibility)
                 {
-                    tag.Behavior.VisibilitySetting.AppendToMenu(menu, ClearTagSearch);
+                    tag.Behavior.VisibilitySetting.DrawForGUI(origin, Utils.ToolDescriptor, ClearTagSearch);
                 }
             }
-            menu.ShowAsContext();
+
         }
 
         private static void ClearTagSearch()
@@ -245,17 +315,46 @@ namespace Meta.XR.BuildingBlocks.Editor
         private void OnEnable()
         {
             RefreshBlockList();
+            RefreshCollectionTags();
+
 #if OVR_BB_DRAGANDDROP
             DragAndDrop.AddDropHandler(SceneDropHandler);
             DragAndDrop.AddDropHandler(HierarchyDropHandler);
 #endif // OVR_BB_DRAGANDDROP
             wantsMouseMove = true;
             RefreshShowTutorial();
+
+            // Init current block list to detect filter change
+            ResetCurrentBlockList();
+
+            if (ValidCollections)
+            {
+                if (_selectedCollection.Value != null)
+                {
+                    TriggerPageTransition(Page.Grid, instant: true);
+                }
+                else
+                {
+                    TriggerPageTransition(SkipCollectionOnStart.Value ? Page.Grid : Page.Collections, instant: true);
+                }
+            }
         }
 
         internal static void RefreshBlockList()
         {
-            _blockList = BlocksContentManager.FilterBlockWindowContent(GetList());
+            var selectedCollection = _selectedCollection.Value;
+            var showingCollection = selectedCollection != null;
+            if (showingCollection)
+            {
+                _blockList = BlocksContentManager.GetCollection(selectedCollection).ToList();
+            }
+            else
+            {
+                _blockList = BlocksContentManager.FilterBlockWindowContent(GetList());
+            }
+
+            _blockList = _blockList.Where(block => !block.Hidden).ToList();
+
             _tagList = Tag.Registry.SortedTags.Where(tag => _blockList.Any((data =>
                 data.Tags.Contains(tag) && data.Tags.All(otherTag => otherTag.Behavior.Visibility)))).ToList();
         }
@@ -267,27 +366,46 @@ namespace Meta.XR.BuildingBlocks.Editor
             DragAndDrop.RemoveDropHandler(HierarchyDropHandler);
 #endif // OVR_BB_DRAGANDDROP
             _requestFilterSearchFocus = true;
+
+            _horizontalPageRatio = 0.0f;
+
+            _repainter.OnDisable();
         }
 
         private static IReadOnlyList<BlockBaseData> _blockList;
         private static IList<Tag> _tagList;
 
-        private static IReadOnlyList<BlockBaseData> GetList() =>
-            BlockBaseData.Registry.Values
-                .Where(obj => !string.IsNullOrEmpty(obj.name))
-                .OrderBy(block => block.Order)
-                .ThenBy(block => block.BlockName.Value)
-                .ToList();
-
+        private static IReadOnlyList<BlockBaseData> GetList() => Utils.Sort.MostPopular(BlockBaseData.Registry.Values).ToList();
 
         private void ShowList(Dimensions dimensions)
         {
-            EditorGUILayout.BeginVertical(Styles.GUIStyles.Toolbar);
+            EditorGUILayout.BeginHorizontal(Styles.GUIStyles.Toolbar);
+
+            DrawBackToCollectionIcon();
+
+            EditorGUILayout.BeginVertical();
+
+            #region Search bar
             GUI.SetNextControlName(FilterSearchControlName);
+            var estimatedTextContent = new GUIContent($"Sort by: {_sortTypes[_selectedSortTypeIndex]} <buffer>");
+            var spaceForSortByField = EditorStyles.label.CalcSize(estimatedTextContent).x + Padding * 2;
             _filterSearch = EditorGUILayout.TextField(_filterSearch, GUI.skin.FindStyle("SearchTextField"));
-            var availableWidth = dimensions.WindowWidth - Meta.XR.Editor.UserInterface.Styles.Constants.Margin * 2;
-            ShowTagList("window", _tagList, TagSearch, Tag.TagListType.Filters, availableWidth);
+            var availableWidth = dimensions.WindowWidth - Margin * 2 - spaceForSortByField - Styles.GUIStyles.LargeButton.fixedWidth;
+            #endregion // Search bar
+
+            #region Tags and SortBy section
+            EditorGUILayout.BeginHorizontal();
+
+            CommonUIHelpers.DrawList("window", _tagList, Tag.TagListType.Filters, availableWidth, TagSearch, OnSelectTag, () => DrawSelectedCollectionTag());
+
+            GUILayout.FlexibleSpace();
+            ShowSortBy(spaceForSortByField);
+
+            EditorGUILayout.EndHorizontal();
+            #endregion // Tags and SortBy section
+
             EditorGUILayout.EndVertical();
+            EditorGUILayout.EndHorizontal();
 
             if (_requestFilterSearchFocus)
             {
@@ -300,12 +418,42 @@ namespace Meta.XR.BuildingBlocks.Editor
                 _requestFilterSearchFocus = false;
             }
 
+            EditorGUILayout.BeginScrollView(new Vector2(_horizontalPageRatio * dimensions.WindowWidth, 0.0f), false, false, GUIStyle.none, GUIStyle.none, Styles.GUIStyles.NoMargin, GUILayout.Width(dimensions.WindowWidth));
+            EditorGUILayout.BeginHorizontal();
+
+            EditorGUI.BeginDisabledGroup(CurrentTargetPage == Page.Details);
+            ShowCollectionsPage(dimensions);
             ShowList(_blockList, Filter, dimensions);
+            EditorGUI.EndDisabledGroup();
+
+            if (CurrentTargetPage == Page.Details)
+            {
+                var lastRect = GUILayoutUtility.GetLastRect();
+                if (GUI.Button(lastRect, "", GUIStyle.none))
+                {
+                    ReturnToGrid();
+                }
+            }
+
+            DrawBlockDetails(dimensions);
+
+            EditorGUILayout.EndHorizontal();
+            EditorGUILayout.EndScrollView();
         }
 
-        private IEnumerable<BlockBaseData> Filter(IEnumerable<BlockBaseData> blocks) => blocks.Where(Match);
+        public void ShowSortBy(float estimatedTotalSpace)
+        {
+            EditorGUILayout.BeginHorizontal(GUILayout.Width(estimatedTotalSpace));
+            var labelContent = new GUIContent("Sort by");
+            var labelWidth = EditorStyles.label.CalcSize(labelContent).x;
+            EditorGUILayout.LabelField(labelContent, GUILayout.Width(labelWidth));
+            _selectedSortTypeIndex = EditorGUILayout.Popup(_selectedSortTypeIndex, _sortTypes);
+            EditorGUILayout.EndHorizontal();
+        }
 
-        private bool Match(BlockBaseData block)
+        private static IEnumerable<BlockBaseData> Filter(IEnumerable<BlockBaseData> blocks) => blocks.Where(Match);
+
+        private static bool Match(BlockBaseData block)
         {
             if (block.Hidden) return false;
 
@@ -321,7 +469,7 @@ namespace Meta.XR.BuildingBlocks.Editor
         private bool IsVisibleInScrollView(int lineIndex, Dimensions dimensions)
         {
             var blockHeight = dimensions.ExpectedThumbnailHeight + +Styles.GUIStyles.DescriptionAreaStyle.fixedHeight +
-                              3 + XR.Editor.UserInterface.Styles.Constants.Margin;
+                              3 + Margin;
             var minLineIndex = (_scrollPosition.y / blockHeight) - 1;
             var maximumNumberOfLinesShown = dimensions.WindowHeight / blockHeight;
             var maxLineIndex = minLineIndex + maximumNumberOfLinesShown + 1;
@@ -340,14 +488,14 @@ namespace Meta.XR.BuildingBlocks.Editor
             var lineIndex = 0;
             var showTutorial = _shouldShowTutorial;
             EditorGUILayout.BeginHorizontal(Styles.GUIStyles.NoMargin);
-            var filteredBlocks = filter(blocks);
+            var filteredBlocks = SortBlocks(filter(blocks)).ToList();
             foreach (var block in filteredBlocks)
             {
                 var blockRect = new Rect(columnIndex * (blockWidth + Margin) + Margin, lineIndex * (blockHeight + Margin), blockWidth, blockHeight);
                 var isVisibleInScrollView = IsVisibleInScrollView(lineIndex, dimensions);
                 Show(block, blockRect, isVisibleInScrollView, dimensions.ExpectedThumbnailWidth, dimensions.ExpectedThumbnailHeight);
 
-                if (showTutorial && block.CanBeAdded)
+                if (showTutorial && block.IsInteractable)
                 {
                     ShowTutorial(blockRect);
                     showTutorial = false;
@@ -364,26 +512,56 @@ namespace Meta.XR.BuildingBlocks.Editor
             }
 
             EditorGUILayout.EndHorizontal();
-
             EditorGUILayout.EndScrollView();
+
+            // Close the detail page if user starts searching for something.
+            if (ShouldCloseTheDetailPane(filteredBlocks))
+            {
+                ReturnToGrid();
+            }
         }
 
-        private void ShowThumbnail(BlockBaseData block, float targetHeight, int expectedThumbnailWidth, int expectedThumbnailHeight)
+        private bool ShouldCloseTheDetailPane(IEnumerable<BlockBaseData> filteredBlocks)
         {
-            var thumbnailAreaStyle = new GUIStyle(Styles.GUIStyles.ThumbnailAreaStyle);
-            thumbnailAreaStyle.fixedHeight = targetHeight;
+            if (CurrentTargetPage == Page.Grid)
+            {
+                _currentBlockList.Clear();
+                _currentBlockList.AddRange(filteredBlocks);
+                return false;
+            };
+
+            return !_currentBlockList.SequenceEqual(filteredBlocks);
+        }
+
+        private static IEnumerable<BlockBaseData> SortBlocks(IEnumerable<BlockBaseData> blocks)
+        {
+            return _sortTypes[_selectedSortTypeIndex] switch
+            {
+                SortTypeAlphabetically => Utils.Sort.Alphabetical(blocks),
+                SortTypeMostUsed => Utils.Sort.MostUsed(blocks),
+                _ => blocks
+            };
+        }
+
+        private BlockBaseData GetBlockFromId(IEnumerable<BlockBaseData> blocks, string id)
+        {
+            return blocks.FirstOrDefault(block => block.Id == id);
+        }
+
+        private void ShowThumbnail(BlockBaseData block, int expectedThumbnailWidth, int expectedThumbnailHeight)
+        {
+            var thumbnailAreaStyle = new GUIStyle(Styles.GUIStyles.ThumbnailAreaStyle)
+            {
+                fixedHeight = expectedThumbnailHeight
+            };
             var thumbnailArea = EditorGUILayout.BeginVertical(thumbnailAreaStyle, GUILayout.Height(thumbnailAreaStyle.fixedHeight));
             {
                 thumbnailArea.height = expectedThumbnailHeight;
-                GUI.DrawTexture(thumbnailArea, block.Thumbnail, ScaleMode.ScaleAndCrop);
+                GUI.DrawTexture(thumbnailArea, block.Thumbnail, ScaleMode.ScaleAndCrop, false,
+                    Styles.Constants.ThumbnailSourceRatio, GUI.color, Vector4.zero,
+                    Styles.Constants.UpperRoundedBorderVectors);
 
-                var hasAttributes = ShowTagList(block.Id + "overlay", block.Tags, TagSearch, Tag.TagListType.Overlays, expectedThumbnailWidth);
-                if (!hasAttributes)
-                {
-                    // This space fills the area, otherwise the area will have a height of null
-                    // despite the fixedHeight set
-                    EditorGUILayout.Space();
-                }
+                Meta.XR.Editor.Tags.CommonUIHelpers.DrawList(block.Id + "_overlay", block.Tags, Tag.TagListType.Overlays, expectedThumbnailWidth, TagSearch, OnSelectTag);
             }
             EditorGUILayout.EndVertical();
 
@@ -396,20 +574,10 @@ namespace Meta.XR.BuildingBlocks.Editor
             EditorGUILayout.EndVertical();
         }
 
-        private static bool CanBeAdded(BlockBaseData block)
-        {
-            if (block is InterfaceBlockData interfaceBlockData)
-            {
-                return interfaceBlockData.HasInstallationRoutine && !interfaceBlockData.HasMissingDependencies && !interfaceBlockData.IsSingletonAndAlreadyPresent;
-            }
+        private static bool ShouldShowMissingPackageDependencies(BlockBaseData block)
+            => block != null && block.GetCache().HasMissingPackageDependencies;
 
-            return block.CanBeAdded;
-        }
-
-        private static bool ShouldShowMissingPackageDependencies(BlockData block)
-            => block != null && block.HasMissingPackageDependencies;
-
-        private void ShowButtons(BlockBaseData block, Rect blockRect, bool canBeAdded, bool canBeSelected)
+        private void ShowBlockInstallButton(BlockBaseData block, Rect blockRect, bool canBeAdded, bool canBeSelected)
         {
             GUILayout.BeginArea(blockRect, Styles.GUIStyles.LargeButtonArea);
             GUILayout.FlexibleSpace();
@@ -420,91 +588,119 @@ namespace Meta.XR.BuildingBlocks.Editor
             if (canBeAdded)
             {
                 var addIcon = block is BlockDownloaderData ? Styles.Contents.DownloadIcon : Styles.Contents.AddIcon;
-                if (ShowLargeButton(block.Id, addIcon))
+                new ActionLinkDescription()
                 {
-                    block.AddToProject(null, block.RequireListRefreshAfterInstall ? RefreshBlockList : null);
-                }
+                    Content = new GUIContent(addIcon),
+                    Style = Styles.GUIStyles.LargeButton,
+                    Action = () => block.AddToProject(null, block.RequireListRefreshAfterInstall ? RefreshBlockList : null),
+                    ActionData = block,
+                    Origin = Origins.BlockGrid,
+                    OriginData = null
+                }.Draw();
             }
             else if (ShouldShowMissingPackageDependencies(blockData))
             {
-                if (ShowLargeButton(block.Id, Styles.Contents.DownloadPackageDependenciesIcon))
+                new ActionLinkDescription()
                 {
-                    var message = new StringBuilder();
-                    message.Append(
-                        $"In order to install {blockData.BlockName} the following packages are required:\n\n");
-
-                    foreach (var packageId in blockData.GetMissingPackageDependencies)
-                    {
-                        if (CustomPackageDependencyRegistry.IsPackageDepInCustomRegistry(packageId))
-                        {
-                            var packageDepInfo = CustomPackageDependencyRegistry.GetPackageDepInfo(packageId);
-                            message.Append($"- {packageDepInfo.PackageDisplayName}: {packageDepInfo.InstallationInstructions}\n");
-                        }
-                        else
-                        {
-                            message.Append($"- {packageId}\n");
-                        }
-                    }
-
-                    EditorUtility.DisplayDialog("Package Dependencies Required", message.ToString(), "Ok");
-                }
+                    Content = new GUIContent(Styles.Contents.DownloadPackageDependenciesIcon),
+                    Style = Styles.GUIStyles.LargeButton,
+                    Action = () => MissingPackageDependenciesPopup(blockData),
+                    ActionData = blockData,
+                    Origin = Origins.BlockGrid,
+                    OriginData = null
+                }.Draw();
             }
 
             if (canBeSelected)
             {
-                if (ShowLargeButton(block.Id, Styles.Contents.SelectIcon))
+                new ActionLinkDescription()
                 {
-                    blockData.SelectBlocksInScene();
-                }
+                    Content = new GUIContent(Styles.Contents.SelectIcon),
+                    Style = Styles.GUIStyles.LargeButton,
+                    Action = () => blockData.SelectBlocksInScene(),
+                    ActionData = blockData,
+                    Origin = Origins.BlockGrid,
+                    OriginData = null
+                }.Draw();
             }
 
             EditorGUILayout.EndHorizontal();
             GUILayout.EndArea();
         }
 
-        private void ShowDescription(BlockBaseData block, Rect blockRect, float targetHeight, int expectedThumbnailWidth, int expectedThumbnailHeight, bool canBeAdded, bool canBeSelected)
+        private void MissingPackageDependenciesPopup(BlockData blockData)
         {
-            var hoverDescription = OVREditorUtils.HoverHelper.IsHover(block.Id + "Description");
-            var descriptionStyle = new GUIStyle(hoverDescription ? Styles.GUIStyles.DescriptionAreaHoverStyle : Styles.GUIStyles.DescriptionAreaStyle);
-            descriptionStyle.fixedHeight += expectedThumbnailHeight - targetHeight;
+            var message = new StringBuilder();
+            message.Append(
+                $"In order to install {blockData.BlockName} the following packages are required:\n\n");
+
+            foreach (var packageId in blockData.GetMissingPackageDependencies)
+            {
+                if (CustomPackageDependencyRegistry.IsPackageDepInCustomRegistry(packageId))
+                {
+                    var packageDepInfo = CustomPackageDependencyRegistry.GetPackageDepInfo(packageId);
+                    message.Append($"- {packageDepInfo.PackageDisplayName}: {packageDepInfo.InstallationInstructions}\n");
+                }
+                else
+                {
+                    message.Append($"- {packageId}\n");
+                }
+            }
+
+            EditorUtility.DisplayDialog("Package Dependencies Required", message.ToString(), "Ok");
+        }
+
+        private void ShowDescription(BlockBaseData block, Rect blockRect,
+            int expectedThumbnailWidth, int expectedThumbnailHeight, bool canBeAdded, bool canBeSelected)
+        {
+            var descriptionStyle = Styles.GUIStyles.DescriptionAreaStyle;
             var descriptionArea = EditorGUILayout.BeginVertical(descriptionStyle);
-            hoverDescription = OVREditorUtils.HoverHelper.IsHover(block.Id + "Description", Event.current, descriptionArea);
-            EditorGUILayout.BeginHorizontal();
-            var descriptionRect = blockRect;
-            descriptionRect.y += targetHeight + 2;
-            descriptionRect.height -= targetHeight + Padding + 2;
-            GUILayout.BeginArea(descriptionRect);
-            var numberOfIcons = 0;
-            if (canBeAdded) numberOfIcons++;
-            if (canBeSelected) numberOfIcons++;
-            var iconWidth = Styles.GUIStyles.LargeButton.fixedWidth + Styles.GUIStyles.LargeButton.margin.horizontal;
-            var padding = descriptionStyle.padding.horizontal;
-            var style = new GUIStyle(Styles.GUIStyles.EmptyAreaStyle);
-            style.fixedWidth = expectedThumbnailWidth - padding - numberOfIcons * iconWidth;
-            style.fixedHeight = descriptionStyle.fixedHeight;
-            style.padding = new RectOffset(Margin, Margin, Margin, Margin);
-            EditorGUILayout.BeginVertical(style);
-            EditorGUILayout.BeginHorizontal();
-            var labelStyle = hoverDescription ? Styles.GUIStyles.LabelHoverStyle : Styles.GUIStyles.LabelStyle;
-            EditorGUILayout.LabelField(block.BlockName, labelStyle);
-            EditorGUILayout.EndHorizontal();
-            EditorGUILayout.LabelField(block.Description, Styles.GUIStyles.InfoStyle);
-            ShowTagList(block.Id, block.Tags, TagSearch, Tag.TagListType.Filters, style.fixedWidth);
-            EditorGUILayout.EndVertical();
-            GUILayout.EndArea();
-            EditorGUILayout.EndHorizontal();
+            {
+                var hoverDescription = HoverHelper.IsHover(block.Id + "Description");
+                var expectedColor = hoverDescription ? DarkGrayHover : DarkGray;
+                GUI.DrawTexture(descriptionArea, expectedColor.ToTexture(), ScaleMode.ScaleAndCrop, false, 1, GUI.color,
+                    Vector4.zero, Styles.Constants.LowerRoundedBorderVectors);
+                EditorGUILayout.BeginHorizontal();
+                {
+                    var descriptionRect = blockRect;
+                    descriptionRect.y += expectedThumbnailHeight + MiniPadding;
+                    descriptionRect.height = ItemHeight;
+                    var numberOfIcons = 0;
+                    if (canBeAdded) numberOfIcons++;
+                    if (canBeSelected) numberOfIcons++;
+                    var iconWidth = Styles.GUIStyles.LargeButton.fixedWidth +
+                                    Styles.GUIStyles.LargeButton.margin.horizontal;
+                    var padding = descriptionStyle.padding.horizontal;
+                    var style = new GUIStyle(Styles.GUIStyles.DescriptionPaddingStyle)
+                    {
+                        fixedWidth = expectedThumbnailWidth - padding - numberOfIcons * iconWidth,
+                    };
+                    EditorGUILayout.BeginVertical(style);
+                    {
+                        var labelStyle = new GUIStyle(hoverDescription
+                            ? Styles.GUIStyles.BlockLabelHoverGridStyle
+                            : Styles.GUIStyles.BlockLabelGridStyle);
+                        // This logic replaces an EditorGUILayout.LabelField which enforces a height of 18f (hardcoded)
+                        var rect = EditorGUILayout.GetControlRect(false, DoubleMargin, labelStyle);
+                        EditorGUI.LabelField(rect, block.BlockName, labelStyle);
+                        Meta.XR.Editor.Tags.CommonUIHelpers.DrawList(block.Id, block.Tags, Tag.TagListType.Filters, style.fixedWidth, TagSearch, OnSelectTag);
+                    }
+                    EditorGUILayout.EndVertical();
+                }
+                EditorGUILayout.EndHorizontal();
+            }
             EditorGUILayout.EndVertical();
         }
 
 #if OVR_BB_DRAGANDDROP
         private void ShowDragAndDrop(BlockBaseData block, Rect blockRect, bool canBeAdded)
         {
-            var hoverGrid = OVREditorUtils.HoverHelper.IsHover(block.Id + "Grid", Event.current, blockRect);
+            var hoverGrid = HoverHelper.IsHover(block.Id + "Grid", Event.current, blockRect);
             if (canBeAdded)
             {
                 if (hoverGrid)
                 {
-                    if (Event.current.type == EventType.Repaint && !_isHoveringHotControl)
+                    if (Event.current.type == EventType.Repaint)
                     {
                         EditorGUIUtility.AddCursorRect(blockRect, MouseCursor.Pan);
                     }
@@ -516,8 +712,8 @@ namespace Meta.XR.BuildingBlocks.Editor
                 }
             }
         }
-
 #endif // OVR_BB_DRAGANDDROP
+
         private void DrawEmptyGridItem(int expectedThumbnailWidth, int expectedThumbnailHeight)
         {
             // Early return with empty grid item
@@ -534,25 +730,38 @@ namespace Meta.XR.BuildingBlocks.Editor
         private void DrawBlockGridItem(BlockBaseData block, Rect blockRect, int expectedThumbnailWidth,
             int expectedThumbnailHeight)
         {
-            var blockData = block as BlockData;
-            var canBeAdded = CanBeAdded(block);
-            var numberInScene = blockData != null ? blockData.ComputeNumberOfBlocksInScene() : 0;
-            var canBeSelected = numberInScene > 0;
-            var isHover = OVREditorUtils.HoverHelper.IsHover(block.Id + "Description");
-            var targetHeight = isHover ? expectedThumbnailHeight - Styles.GUIStyles.DescriptionAreaStyle.fixedHeight : expectedThumbnailHeight;
-            targetHeight = (int)OVREditorUtils.TweenHelper.GUISmooth(block.Id, targetHeight, ifNotCompletedDelegate: _repainter.RequestRepaint);
-            var gridItemStyle = new GUIStyle(canBeAdded ? Styles.GUIStyles.GridItemStyleWithHover : Styles.GUIStyles.GridItemDisabledStyle)
+            var blockDataCache = block.GetCache();
+            if (Event.current.type == EventType.Layout)
+            {
+                blockDataCache.Reset();
+            }
+
+            var canBeAdded = blockDataCache.IsInteractable;
+            var numberInScene = blockDataCache.NumberOfBlocksInScene;
+
+            var gridItemStyle = new GUIStyle(Styles.GUIStyles.GridItemStyleWithHover)
             {
                 fixedWidth = expectedThumbnailWidth,
                 fixedHeight = expectedThumbnailHeight + Styles.GUIStyles.DescriptionAreaStyle.fixedHeight + 3
             };
 
             var expectedColor = canBeAdded ? Color.white : Styles.Colors.DisabledColor;
+
+            var grid = EditorGUILayout.BeginVertical(gridItemStyle);
+            var isHover = HoverHelper.IsHover(block.Id + "Description", Event.current, grid);
+            var hoverExpectedColor = isHover ? Styles.Colors.AccentColor : CharcoalGray;
+            GUI.DrawTexture(grid, hoverExpectedColor.ToTexture(), ScaleMode.ScaleAndCrop,
+                false, 1f, GUI.color, Vector4.zero, Styles.Constants.RoundedBorderVectors);
+
             using var color = new ColorScope(ColorScope.Scope.All, expectedColor);
-            EditorGUILayout.BeginVertical(gridItemStyle);
-            ShowThumbnail(block, targetHeight, expectedThumbnailWidth, expectedThumbnailHeight);
-            ShowDescription(block, blockRect, targetHeight, expectedThumbnailWidth, expectedThumbnailHeight, canBeAdded, canBeSelected);
-            ShowButtons(block, blockRect, canBeAdded, canBeSelected);
+
+            ShowThumbnail(block, expectedThumbnailWidth, expectedThumbnailHeight);
+
+            var canBeSelected = numberInScene > 0;
+            ShowDescription(block, blockRect, expectedThumbnailWidth, expectedThumbnailHeight, canBeAdded, canBeSelected);
+
+            ShowBlockInstallButton(block, blockRect, canBeAdded, canBeSelected);
+
 #if OVR_BB_DRAGANDDROP
             ShowDragAndDrop(block, blockRect, canBeAdded);
 #endif // OVR_BB_DRAGANDDROP
@@ -561,6 +770,11 @@ namespace Meta.XR.BuildingBlocks.Editor
             if (isHover)
             {
                 block.MarkAsSeen();
+            }
+
+            if (!canBeAdded && GUI.Button(blockRect, "", GUIStyle.none))
+            {
+                SwitchToPage(Page.Details, Origins.BlockGrid, block, (BlockData)block);
             }
         }
 
@@ -575,59 +789,9 @@ namespace Meta.XR.BuildingBlocks.Editor
             DrawBlockGridItem(block, blockRect, expectedThumbnailWidth, expectedThumbnailHeight);
         }
 
-        private bool ShowTagList(string controlId, IEnumerable<Tag> tagArray, ICollection<Tag> search, Tag.TagListType listType, float availableWidth)
-        {
-            var style = Styles.GUIStyles.FilterByTagGroup;
-            style.fixedWidth = availableWidth;
-
-            EditorGUILayout.BeginHorizontal(style);
-            var any = false;
-            var currentWidth = 0.0f;
-            foreach (var tag in tagArray)
-            {
-                if (!tag.Behavior.ShouldDraw(listType)) continue;
-
-                var addedWidth = tag.Behavior.StyleWidth + Meta.XR.Editor.UserInterface.Styles.Constants.MiniPadding;
-                currentWidth += addedWidth;
-
-                if (currentWidth > availableWidth)
-                {
-                    // Wrap to new line
-                    EditorGUILayout.EndHorizontal();
-                    EditorGUILayout.BeginHorizontal(style);
-                    currentWidth = addedWidth;
-                }
-
-                any |= ShowTag(controlId + "list", tag, search, listType);
-            }
-            EditorGUILayout.EndHorizontal();
-
-            return any;
-        }
-
-        private bool ShowTag(string controlId, Tag tag, ICollection<Tag> search, Tag.TagListType listType)
-        {
-            var tagBehavior = tag.Behavior;
-            var drawn = tag.Behavior.Draw(controlId, listType, search.Contains(tag), out var hover, out var clicked);
-            if (clicked)
-            {
-                if (TagSearch.Contains(tag))
-                {
-                    TagSearch.Remove(tag);
-                }
-                else
-                {
-                    TagSearch.Clear();
-                    TagSearch.Add(tag);
-                }
-            }
-            _isHoveringHotControl |= hover;
-            return drawn;
-        }
-
         private static bool ShouldShowTutorial()
         {
-            _shouldShowTutorial = !_tutorialCompleted.Value;
+            _shouldShowTutorial = !TutorialCompleted.Value;
             return _shouldShowTutorial;
         }
 
@@ -659,28 +823,18 @@ namespace Meta.XR.BuildingBlocks.Editor
             _repainter.RequestRepaint();
         }
 
-        private bool ShowLargeButton(string controlId, TextureContent icon)
-        {
-            var previousColor = GUI.color;
-            GUI.color = Color.white;
-            var id = controlId + icon.Name;
-            var hit = OVREditorUtils.HoverHelper.Button(id, icon, Styles.GUIStyles.LargeButton, out var hover);
-            _isHoveringHotControl |= hover;
-            GUI.color = previousColor;
-            EditorGUIUtility.AddCursorRect(GUILayoutUtility.GetLastRect(), MouseCursor.Link);
-            return hit;
-        }
-
 #if OVR_BB_DRAGANDDROP
         private void RefreshDragAndDrop(Dimensions dimensions)
         {
             var blockThumbnail = DragAndDrop.GetGenericData(DragAndDropBlockThumbnailLabel) as Texture2D;
-            if (blockThumbnail)
+            var dragDistance = Vector2.Distance(CurrentMousePosition, _initialDragStartMousePosition);
+            if (blockThumbnail && dragDistance >= BlockDragStartThreshold)
             {
                 var cursorOffset = new Vector2(dimensions.ExpectedThumbnailWidth / 2.0f, dimensions.ExpectedThumbnailHeight / 2.0f);
                 var cursorRect = new Rect(Event.current.mousePosition - cursorOffset, new Vector2(dimensions.ExpectedThumbnailWidth, dimensions.ExpectedThumbnailHeight));
                 GUI.color = new Color(1, 1, 1, Styles.Constants.DragOpacity);
-                GUI.DrawTexture(cursorRect, blockThumbnail, ScaleMode.ScaleAndCrop);
+                GUI.DrawTexture(cursorRect, blockThumbnail, ScaleMode.ScaleAndCrop, false,
+                    Styles.Constants.ThumbnailSourceRatio, GUI.color, Vector4.zero , Styles.Constants.RoundedBorderVectors);
                 GUI.color = Color.white;
 
                 // Enforce a repaint next frame, as we need to move this thumbnail every frame
@@ -690,6 +844,14 @@ namespace Meta.XR.BuildingBlocks.Editor
             if (Event.current.type == EventType.DragExited)
             {
                 ResetDragThumbnail();
+                if(CurrentTargetPage != Page.Details)
+                {
+                    _blockDragStarted = false;
+                    if(dragDistance < BlockDragStartThreshold)
+                    {
+                        SwitchToPage(Page.Details, Origins.BlockGrid, _selectedBlock, _selectedBlock);
+                    }
+                }
             }
 
             if (Event.current.type == EventType.DragUpdated)
@@ -734,7 +896,9 @@ namespace Meta.XR.BuildingBlocks.Editor
 
             if (block.OverridesInstallRoutine && Selection.objects.Contains(dropUpon))
             {
+#pragma warning disable CS4014 // Because this call is not awaited, execution of the current method continues before the call is completed
                 block.AddToObjects(Selection.objects.OfType<GameObject>().ToList());
+#pragma warning restore CS4014 // Because this call is not awaited, execution of the current method continues before the call is completed
             }
             else
             {
@@ -742,7 +906,7 @@ namespace Meta.XR.BuildingBlocks.Editor
             }
 
             ResetDragAndDrop();
-            _tutorialCompleted.Value = true;
+            TutorialCompleted.SetValue(true);
             _shouldShowTutorial = false;
 
             return DragAndDropVisualMode.Generic;
@@ -750,10 +914,16 @@ namespace Meta.XR.BuildingBlocks.Editor
 
         private static void SetDragAndDrop(BlockBaseData block)
         {
+            if (_blockDragStarted) return;
+
             DragAndDrop.PrepareStartDrag();
             DragAndDrop.SetGenericData(DragAndDropBlockDataLabel, block);
             DragAndDrop.SetGenericData(DragAndDropBlockThumbnailLabel, block.Thumbnail);
             DragAndDrop.StartDrag(DragAndDropLabel);
+
+            _selectedBlock = (BlockData)block;
+            _blockDragStarted = true;
+            _initialDragStartMousePosition = CurrentMousePosition;
         }
 
         private static void ResetDragThumbnail()
@@ -764,6 +934,19 @@ namespace Meta.XR.BuildingBlocks.Editor
         private static void ResetDragAndDrop()
         {
             DragAndDrop.SetGenericData(DragAndDropBlockDataLabel, null);
+        }
+
+        private void OnSelectTag(Tag tag)
+        {
+            if (TagSearch.Contains(tag))
+            {
+                TagSearch.Remove(tag);
+            }
+            else
+            {
+                TagSearch.Clear();
+                TagSearch.Add(tag);
+            }
         }
 #endif // OVR_BB_DRAGANDDROP
     }

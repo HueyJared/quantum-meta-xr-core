@@ -19,31 +19,45 @@
  */
 
 using System.Collections.Generic;
+using System.Linq;
+using Meta.XR.Editor.Id;
 using UnityEditor;
 using UnityEngine;
+using Meta.XR.Editor.ToolingSupport;
 using static Meta.XR.Editor.UserInterface.Styles.Constants;
 
 namespace Meta.XR.Editor.StatusMenu
 {
     internal class StatusMenu : EditorWindow
     {
-
-        private static readonly List<Item> Items = new List<Item>();
         private static StatusMenu _instance;
+        private static IReadOnlyList<ToolDescriptor> _registeredItems;
 
-        public static List<Item> RegisteredItems => Items;
+        public static bool Visible => _instance != null;
 
-        public static void RegisterItem(Item item)
+        private static void PrepareItems()
         {
-            Items.Add(item);
-            Items.Sort((x, y) => x.Order.CompareTo(y.Order));
+            var registeredItems = ToolRegistry.Registry.Where(item => item.AddToStatusMenu).ToList();
+            registeredItems.Sort((x, y) => x.Order.CompareTo(y.Order));
+            _registeredItems = registeredItems;
         }
 
-        public static Item GetHighestItem()
+        public static ToolDescriptor GetHighestItem()
         {
-            foreach (var item in Items)
+            if (_registeredItems == null)
             {
-                var (_, color) = item.PillIcon?.Invoke() ?? default;
+                PrepareItems();
+            }
+
+            foreach (var item in _registeredItems)
+            {
+                var (_, color, showNotification) = item.PillIcon?.Invoke() ?? default;
+
+                if (!showNotification)
+                {
+                    continue;
+                }
+
                 if (color.HasValue)
                 {
                     return item;
@@ -53,20 +67,22 @@ namespace Meta.XR.Editor.StatusMenu
             return default;
         }
 
-        public static void ShowDropdown(Vector2 position)
+        public static void ShowDropdown(Rect source)
         {
             if (_instance != null)
             {
                 _instance.Close();
             }
 
-            if (Items.Count == 0)
+            PrepareItems();
+
+            if (_registeredItems.Count == 0)
             {
                 return;
             }
 
             _instance = CreateInstance<StatusMenu>();
-            _instance.ShowAsDropDown(new Rect(position, Vector2.zero),
+            _instance.ShowAsDropDown(source,
                 new Vector2(Styles.Constants.Width, _instance.ComputeHeight()));
             _instance.wantsMouseMove = true;
             _instance.Focus();
@@ -74,16 +90,22 @@ namespace Meta.XR.Editor.StatusMenu
 
         private float ComputeHeight()
         {
-            return ItemHeight * Items.Count + 2;
+            var count = _registeredItems.Count;
+            return (ToolingSupport.Styles.GUIStyles.ItemDiv.fixedHeight + ToolingSupport.Styles.GUIStyles.ItemDiv.margin.top
+                       + ToolingSupport.Styles.GUIStyles.ItemDiv.margin.bottom) * count // Item Heights
+                   + (Styles.GUIStyles.BackgroundAreaStyle.padding.bottom
+                      + Styles.GUIStyles.BackgroundAreaStyle.padding.top); // Main Area Padding
         }
 
         private void OnGUI()
         {
             EditorGUILayout.BeginVertical(Styles.GUIStyles.BackgroundAreaStyle);
             {
-                foreach (var item in Items)
+                foreach (var item in _registeredItems)
                 {
-                    item.Show(Close, false, Item.Origins.StatusMenu);
+                    if (!item.AddToStatusMenu) continue;
+
+                    item.DrawButton(Close, false, false, Origins.StatusMenu);
                 }
             }
             EditorGUILayout.EndVertical();
@@ -92,6 +114,13 @@ namespace Meta.XR.Editor.StatusMenu
             {
                 Repaint();
             }
+        }
+
+        private void OnDestroy()
+        {
+            if (_instance != this) return;
+
+            _instance = null;
         }
     }
 }

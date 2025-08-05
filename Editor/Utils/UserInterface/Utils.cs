@@ -20,6 +20,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 
@@ -27,11 +29,13 @@ namespace Meta.XR.Editor.UserInterface
 {
     internal static class Utils
     {
-        private static readonly HashSet<object> Foldouts = new HashSet<object>();
+        private static readonly Dictionary<object, bool> Foldouts = new();
 
-        public static bool IsMainEditor()
+        public static bool ShouldRenderEditorUI()
+            => !Application.isBatchMode && IsMainEditorProcess();
+
+        public static bool IsMainEditorProcess()
         {
-            // Early Return when the process service is not the Editor itself
 #if UNITY_2021_1_OR_NEWER
             return (uint)UnityEditor.MPE.ProcessService.level != (uint)UnityEditor.MPE.ProcessLevel.Secondary;
 #else
@@ -85,6 +89,16 @@ namespace Meta.XR.Editor.UserInterface
             return new Color32(r, g, b, a);
         }
 
+        public static string ColorToHex(Color color)
+        {
+            int r = Mathf.RoundToInt(color.r * 255);
+            int g = Mathf.RoundToInt(color.g * 255);
+            int b = Mathf.RoundToInt(color.b * 255);
+            int a = Mathf.RoundToInt(color.a * 255);
+            string hex = string.Format("#{0:X2}{1:X2}{2:X2}{3:X2}", r, g, b, a);
+            return hex;
+        }
+
         public readonly struct IndentScope : System.IDisposable
         {
             private readonly int _previousIndentLevel;
@@ -98,6 +112,22 @@ namespace Meta.XR.Editor.UserInterface
             public void Dispose()
             {
                 EditorGUI.indentLevel = _previousIndentLevel;
+            }
+        }
+
+        public readonly struct LabelWidthScope : System.IDisposable
+        {
+            private readonly float _previousLabelWidth;
+
+            public LabelWidthScope(float labelWidth)
+            {
+                _previousLabelWidth = EditorGUIUtility.labelWidth;
+                EditorGUIUtility.labelWidth = labelWidth;
+            }
+
+            public void Dispose()
+            {
+                EditorGUIUtility.labelWidth = _previousLabelWidth;
             }
         }
 
@@ -151,28 +181,45 @@ namespace Meta.XR.Editor.UserInterface
             }
         }
 
-        public static bool Foldout(object handle, string label, float offset = 0.0f, GUIStyle style = null)
+        public static bool Foldout(object handle, string label, float offset = 0.0f, GUIStyle style = null,
+            bool openByDefault = false)
         {
             var rect = GUILayoutUtility.GetRect(256, EditorGUIUtility.singleLineHeight + 4);
 
             rect.x += offset;
 
-            var foldout = Foldouts.Contains(handle);
-            var newFoldout = EditorGUI.Foldout(rect, foldout, label, true, style ?? Styles.GUIStyles.FoldoutLeft);
-            if (foldout != newFoldout)
+            var isNew = !Foldouts.ContainsKey(handle);
+            var oldFoldoutState = false;
+            var newFoldoutState = false;
+            var contains = Foldouts.TryGetValue(handle, out oldFoldoutState);
+            newFoldoutState = EditorGUI.Foldout(rect, contains ? oldFoldoutState : openByDefault, label, true,
+                style ?? Styles.GUIStyles.FoldoutLeft);
+
+            if (!contains || newFoldoutState != oldFoldoutState)
             {
-                foldout = newFoldout;
-                if (newFoldout)
-                {
-                    Foldouts.Add(handle);
-                }
-                else
-                {
-                    Foldouts.Remove(handle);
-                }
+                Foldouts[handle] = newFoldoutState;
             }
 
-            return newFoldout;
+            return newFoldoutState;
+        }
+
+        public enum UIItemPlacementType
+        {
+            Horizontal,
+            Vertical
+        }
+
+        internal static Color GetColorByStatus(UIStyles.ContentStatusType type)
+        {
+            Color color = type switch
+            {
+                UIStyles.ContentStatusType.Success => Styles.Colors.SuccessColor,
+                UIStyles.ContentStatusType.Warning => Styles.Colors.WarningColor,
+                UIStyles.ContentStatusType.Error => Styles.Colors.ErrorColor,
+                _ => Styles.Colors.LightGray
+            };
+
+            return color;
         }
     }
 }

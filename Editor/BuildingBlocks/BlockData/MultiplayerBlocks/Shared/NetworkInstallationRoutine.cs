@@ -20,7 +20,6 @@
 
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading.Tasks;
 using Meta.XR.BuildingBlocks.Editor;
 using UnityEngine;
 
@@ -34,51 +33,49 @@ namespace Meta.XR.MultiplayerBlocks.Shared.Editor
             PhotonFusion
         }
 
+        internal enum MatchmakingType
+        {
+            AutoMatchmaking,
+            CustomMatchmaking,
+            None
+        }
+
         [SerializeField]
         [Variant(Behavior = VariantAttribute.VariantBehavior.Definition,
             Description = "The underlying network Implementation that will be used for all network Blocks.",
+            Condition = nameof(RequireNetworkImplementationChoice),
             Default = NetworkImplementation.UnityNetcodeForGameObjects)]
         internal NetworkImplementation implementation;
 
         [SerializeField]
         [Variant(Behavior = VariantAttribute.VariantBehavior.Parameter,
-            Description = "Indicates whether Auto Matchmaking should also be included (recommended for prototyping).",
-            Condition = nameof(CanInstallAutoMatchmaking),
-            Default = true)]
-        internal bool installAutoMatchmaking;
+            Description = "Indicates whether Matchmaking should also be included.",
+            Condition = nameof(CanInstallMatchmaking),
+            Default = MatchmakingType.AutoMatchmaking)]
+        internal MatchmakingType installMatchmaking;
 
-        protected bool CanInstallAutoMatchmaking()
+        protected virtual bool RequireNetworkImplementationChoice() => true;
+        protected virtual bool CanInstallMatchmaking()
             => TargetBlockDataId != BlockDataIds.IAutoMatchmaking
                && TargetBlockDataId != BlockDataIds.INetworkManager
-               && !IsAutoMatchmakingPresentInScene;
+               && TargetBlockDataId != BlockDataIds.ICustomMatchmaking
+               && !IsMatchmakingPresentInScene;
 
-        private static bool IsAutoMatchmakingPresentInScene => Utils.GetBlock(BlockDataIds.IAutoMatchmaking);
+        private static bool IsMatchmakingPresentInScene =>
+            Utils.GetBlock(BlockDataIds.IAutoMatchmaking)
+            || Utils.GetBlock(BlockDataIds.ICustomMatchmaking);
 
-        private bool ShouldInstallAutoMatchmaking => installAutoMatchmaking && CanInstallAutoMatchmaking();
-
-        internal override IEnumerable<string> ComputePackageDependencies(VariantsSelection variantSelection)
+        private bool ShouldInstallMatchmaking => installMatchmaking != MatchmakingType.None && CanInstallMatchmaking();
+        private string MatchmakingBlockId => installMatchmaking switch
         {
-            if (ShouldInstallAutoMatchmaking)
-            {
-                var autoMatchmakingBlock = Utils.GetBlockData(BlockDataIds.IAutoMatchmaking);
-                var additionalDependencies = InterfaceBlockData.ComputePackageDependencies(autoMatchmakingBlock as InterfaceBlockData, variantSelection);
-                return base.ComputePackageDependencies(variantSelection).Concat(additionalDependencies);
-            }
+            MatchmakingType.AutoMatchmaking => BlockDataIds.IAutoMatchmaking,
+            MatchmakingType.CustomMatchmaking => BlockDataIds.ICustomMatchmaking,
+            _ => null
+        };
 
-            return base.ComputePackageDependencies(variantSelection);
-        }
-
-        public override async Task<List<GameObject>> InstallAsync(BlockData blockData, GameObject selectedGameObject)
+        internal override IEnumerable<BlockData> ComputeOptionalDependencies()
         {
-            // Installing Auto Matchmaking for all networking blocks use cases if not present
-            // As an optional dependency, developers can easily remove and use their own matchmaking.
-            if (ShouldInstallAutoMatchmaking)
-            {
-                var autoMatchmakingBlockData = Utils.GetBlockData(BlockDataIds.IAutoMatchmaking);
-                await autoMatchmakingBlockData.InstallWithDependencies();
-            }
-
-            return await base.InstallAsync(blockData, selectedGameObject);
+            return ShouldInstallMatchmaking ? new BlockData[] { Utils.GetBlockData(MatchmakingBlockId) } : Enumerable.Empty<BlockData>();
         }
     }
 }

@@ -25,18 +25,17 @@ using UnityEngine;
 namespace Meta.XR.BuildingBlocks
 {
     /// <summary>
-    /// Anchor's uuid on local storage manager.
+    /// A local storage manager responsible for storing <see cref="OVRSpatialAnchor"/>'s uuid. This is used as part of the SampleSpatialAnchorController and not designed to be used outside of that context. It is for educational purposes only.
     /// </summary>
     public class SpatialAnchorLocalStorageManagerBuildingBlock : MonoBehaviour
     {
         private SpatialAnchorCoreBuildingBlock _spatialAnchorCore;
-        private List<Guid> _uuids = OVRObjectPool.Get<List<Guid>>();
 
         private const string NumUuidsPlayerPref = "numUuids";
 
         private void Start()
         {
-            _spatialAnchorCore = SpatialAnchorCoreBuildingBlock.GetBaseInstances()[0];
+            _spatialAnchorCore = SpatialAnchorCoreBuildingBlock.GetFirstInstance();
             _spatialAnchorCore.OnAnchorCreateCompleted.AddListener(SaveAnchorUuidToLocalStorage);
             _spatialAnchorCore.OnAnchorEraseCompleted.AddListener(RemoveAnchorFromLocalStorage);
         }
@@ -58,6 +57,9 @@ namespace Meta.XR.BuildingBlocks
             PlayerPrefs.SetInt(NumUuidsPlayerPref, ++playerNumUuids);
         }
 
+        /// <summary>
+        /// Remove a <see cref="Guid"/> of specified <see cref="OVRSpatialAnchor"/> from local storage.
+        /// </summary>
         internal void RemoveAnchorFromLocalStorage(OVRSpatialAnchor anchor, OVRSpatialAnchor.OperationResult result)
         {
             var uuid = anchor.Uuid;
@@ -85,20 +87,23 @@ namespace Meta.XR.BuildingBlocks
         }
 
         /// <summary>
-        /// Load spatial anchors stored in local storage.
+        /// This method will load the <see cref="Guid"/>(s) of <see cref="OVRSpatialAnchor"/> from local storage for each one found.
         /// </summary>
-        internal List<Guid> GetAnchorAnchorUuidFromLocalStorage()
+        /// <returns>
+        /// List of loaded <see cref="Guid"/>(s) from local storage.
+        /// </returns>
+        internal void GetAnchorAnchorUuidFromLocalStorage(List<Guid> uuids)
         {
             // Get number of saved anchor uuids
             if (!PlayerPrefs.HasKey(NumUuidsPlayerPref))
             {
                 Reset();
                 Debug.Log($"[{nameof(SpatialAnchorLocalStorageManagerBuildingBlock)}] Anchor not found.");
-                return null;
+                return;
             }
 
-            // Load unbounded anchors
-            _uuids.Clear();
+            // Load unbounded anchors' uuid from local storage
+            uuids.Clear();
             var playerUuidCount = PlayerPrefs.GetInt(NumUuidsPlayerPref);
             for (int i = 0; i < playerUuidCount; ++i)
             {
@@ -107,12 +112,16 @@ namespace Meta.XR.BuildingBlocks
                     continue;
 
                 var currentUuid = PlayerPrefs.GetString(uuidKey);
-                _uuids.Add(new Guid(currentUuid));
+                uuids.Add(new Guid(currentUuid));
             }
-
-            return _uuids;
         }
 
+        /// <summary>
+        /// Clear all <see cref="OVRSpatialAnchor"/> data from local storage.
+        /// </summary>
+        /// <remarks>
+        /// Sets Unity PlayerPrefs to discard all <see cref="OVRSpatialAnchor"/> data from local storage.
+        /// </remarks>
         public void Reset()
         {
             PlayerPrefs.SetInt(NumUuidsPlayerPref, 0);
@@ -121,7 +130,6 @@ namespace Meta.XR.BuildingBlocks
         private void OnDestroy()
         {
             _spatialAnchorCore.OnAnchorCreateCompleted.RemoveAllListeners();
-            OVRObjectPool.Return(_uuids);
         }
     }
 }

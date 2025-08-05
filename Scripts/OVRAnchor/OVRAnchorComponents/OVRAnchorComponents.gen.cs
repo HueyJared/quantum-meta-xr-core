@@ -19,16 +19,22 @@
  */
 
 
+
 using System;
+using System.Collections.Generic;
 using static OVRPlugin;
 
 public readonly partial struct OVRLocatable : IOVRAnchorComponent<OVRLocatable>, IEquatable<OVRLocatable>
 {
+    /// @cond
+
     SpaceComponentType IOVRAnchorComponent<OVRLocatable>.Type => Type;
 
     ulong IOVRAnchorComponent<OVRLocatable>.Handle => Handle;
 
     OVRLocatable IOVRAnchorComponent<OVRLocatable>.FromAnchor(OVRAnchor anchor) => new OVRLocatable(anchor);
+
+    /// @endcond
 
     /// <summary>
     /// A null representation of an OVRLocatable.
@@ -48,6 +54,9 @@ public readonly partial struct OVRLocatable : IOVRAnchorComponent<OVRLocatable>,
     /// </summary>
     public bool IsEnabled => !IsNull && GetSpaceComponentStatus(Handle, Type, out var enabled, out var pending) && enabled && !pending;
 
+
+
+
     /// <summary>
     /// Sets the enabled status of this component.
     /// </summary>
@@ -58,11 +67,11 @@ public readonly partial struct OVRLocatable : IOVRAnchorComponent<OVRLocatable>,
     /// indicates whether the operation was successful.
     ///
     /// If the current enabled state matches <paramref name="enabled"/>, then the returned task completes immediately
-    /// with a `True` result. If there is already a pending change to the enabled state, the new request is queued.
+    /// with a `true` result. If there is already a pending change to the enabled state, the new request is queued.
     /// </remarks>
     /// <param name="enabled">The desired state of the component.</param>
     /// <param name="timeout">The timeout, in seconds, for the operation. Use zero to indicate an infinite timeout.</param>
-    /// <returns>Returns an <see cref="OVRTask{T}" /> whose result indicates the result of the operation.</returns>
+    /// <returns>Returns an <see cref="OVRTask"/>&lt;bool&gt; whose result indicates the result of the operation.</returns>
     public OVRTask<bool> SetEnabledAsync(bool enabled, double timeout = 0)
     {
         if (!GetSpaceComponentStatus(Handle, Type, out var isEnabled, out var changePending))
@@ -77,9 +86,9 @@ public readonly partial struct OVRLocatable : IOVRAnchorComponent<OVRLocatable>,
 
         return isEnabled == enabled
             ? OVRTask.FromResult(true)
-            : SetSpaceComponentStatus(Handle, Type, enabled, timeout, out var requestId)
-                ? OVRTask.FromRequest<bool>(requestId)
-                : OVRTask.FromResult(false);
+            : OVRTask
+                .Build(SetSpaceComponentStatus(Handle, Type, enabled, timeout, out var requestId), requestId)
+                .ToTask(failureValue: false);
     }
 
     /// <summary>
@@ -90,7 +99,7 @@ public readonly partial struct OVRLocatable : IOVRAnchorComponent<OVRLocatable>,
     /// </remarks>
     /// <param name="enabled">The desired state of the component.</param>
     /// <param name="timeout">The timeout, in seconds, for the operation. Use zero to indicate an infinite timeout.</param>
-    /// <returns>Returns an <see cref="OVRTask{T}" /> whose result indicates the result of the operation.</returns>
+    /// <returns>Returns an <see cref="OVRTask"/>&lt;bool&gt; whose result indicates the result of the operation.</returns>
     [Obsolete("Use SetEnabledAsync instead.")]
     public OVRTask<bool> SetEnabledSafeAsync(bool enabled, double timeout = 0) => SetEnabledAsync(enabled, timeout);
 
@@ -145,11 +154,15 @@ public readonly partial struct OVRLocatable : IOVRAnchorComponent<OVRLocatable>,
 
 public readonly partial struct OVRStorable : IOVRAnchorComponent<OVRStorable>, IEquatable<OVRStorable>
 {
+    /// @cond
+
     SpaceComponentType IOVRAnchorComponent<OVRStorable>.Type => Type;
 
     ulong IOVRAnchorComponent<OVRStorable>.Handle => Handle;
 
     OVRStorable IOVRAnchorComponent<OVRStorable>.FromAnchor(OVRAnchor anchor) => new OVRStorable(anchor);
+
+    /// @endcond
 
     /// <summary>
     /// A null representation of an OVRStorable.
@@ -169,6 +182,9 @@ public readonly partial struct OVRStorable : IOVRAnchorComponent<OVRStorable>, I
     /// </summary>
     public bool IsEnabled => !IsNull && GetSpaceComponentStatus(Handle, Type, out var enabled, out var pending) && enabled && !pending;
 
+
+
+
     /// <summary>
     /// Sets the enabled status of this component.
     /// </summary>
@@ -179,11 +195,11 @@ public readonly partial struct OVRStorable : IOVRAnchorComponent<OVRStorable>, I
     /// indicates whether the operation was successful.
     ///
     /// If the current enabled state matches <paramref name="enabled"/>, then the returned task completes immediately
-    /// with a `True` result. If there is already a pending change to the enabled state, the new request is queued.
+    /// with a `true` result. If there is already a pending change to the enabled state, the new request is queued.
     /// </remarks>
     /// <param name="enabled">The desired state of the component.</param>
     /// <param name="timeout">The timeout, in seconds, for the operation. Use zero to indicate an infinite timeout.</param>
-    /// <returns>Returns an <see cref="OVRTask{T}" /> whose result indicates the result of the operation.</returns>
+    /// <returns>Returns an <see cref="OVRTask"/>&lt;bool&gt; whose result indicates the result of the operation.</returns>
     public OVRTask<bool> SetEnabledAsync(bool enabled, double timeout = 0)
     {
         if (!GetSpaceComponentStatus(Handle, Type, out var isEnabled, out var changePending))
@@ -198,9 +214,9 @@ public readonly partial struct OVRStorable : IOVRAnchorComponent<OVRStorable>, I
 
         return isEnabled == enabled
             ? OVRTask.FromResult(true)
-            : SetSpaceComponentStatus(Handle, Type, enabled, timeout, out var requestId)
-                ? OVRTask.FromRequest<bool>(requestId)
-                : OVRTask.FromResult(false);
+            : OVRTask
+                .Build(SetSpaceComponentStatus(Handle, Type, enabled, timeout, out var requestId), requestId)
+                .ToTask(failureValue: false);
     }
 
     /// <summary>
@@ -211,7 +227,7 @@ public readonly partial struct OVRStorable : IOVRAnchorComponent<OVRStorable>, I
     /// </remarks>
     /// <param name="enabled">The desired state of the component.</param>
     /// <param name="timeout">The timeout, in seconds, for the operation. Use zero to indicate an infinite timeout.</param>
-    /// <returns>Returns an <see cref="OVRTask{T}" /> whose result indicates the result of the operation.</returns>
+    /// <returns>Returns an <see cref="OVRTask"/>&lt;bool&gt; whose result indicates the result of the operation.</returns>
     [Obsolete("Use SetEnabledAsync instead.")]
     public OVRTask<bool> SetEnabledSafeAsync(bool enabled, double timeout = 0) => SetEnabledAsync(enabled, timeout);
 
@@ -266,11 +282,15 @@ public readonly partial struct OVRStorable : IOVRAnchorComponent<OVRStorable>, I
 
 public readonly partial struct OVRSharable : IOVRAnchorComponent<OVRSharable>, IEquatable<OVRSharable>
 {
+    /// @cond
+
     SpaceComponentType IOVRAnchorComponent<OVRSharable>.Type => Type;
 
     ulong IOVRAnchorComponent<OVRSharable>.Handle => Handle;
 
     OVRSharable IOVRAnchorComponent<OVRSharable>.FromAnchor(OVRAnchor anchor) => new OVRSharable(anchor);
+
+    /// @endcond
 
     /// <summary>
     /// A null representation of an OVRSharable.
@@ -290,6 +310,9 @@ public readonly partial struct OVRSharable : IOVRAnchorComponent<OVRSharable>, I
     /// </summary>
     public bool IsEnabled => !IsNull && GetSpaceComponentStatus(Handle, Type, out var enabled, out var pending) && enabled && !pending;
 
+
+
+
     /// <summary>
     /// Sets the enabled status of this component.
     /// </summary>
@@ -300,11 +323,11 @@ public readonly partial struct OVRSharable : IOVRAnchorComponent<OVRSharable>, I
     /// indicates whether the operation was successful.
     ///
     /// If the current enabled state matches <paramref name="enabled"/>, then the returned task completes immediately
-    /// with a `True` result. If there is already a pending change to the enabled state, the new request is queued.
+    /// with a `true` result. If there is already a pending change to the enabled state, the new request is queued.
     /// </remarks>
     /// <param name="enabled">The desired state of the component.</param>
     /// <param name="timeout">The timeout, in seconds, for the operation. Use zero to indicate an infinite timeout.</param>
-    /// <returns>Returns an <see cref="OVRTask{T}" /> whose result indicates the result of the operation.</returns>
+    /// <returns>Returns an <see cref="OVRTask"/>&lt;bool&gt; whose result indicates the result of the operation.</returns>
     public OVRTask<bool> SetEnabledAsync(bool enabled, double timeout = 0)
     {
         if (!GetSpaceComponentStatus(Handle, Type, out var isEnabled, out var changePending))
@@ -319,9 +342,9 @@ public readonly partial struct OVRSharable : IOVRAnchorComponent<OVRSharable>, I
 
         return isEnabled == enabled
             ? OVRTask.FromResult(true)
-            : SetSpaceComponentStatus(Handle, Type, enabled, timeout, out var requestId)
-                ? OVRTask.FromRequest<bool>(requestId)
-                : OVRTask.FromResult(false);
+            : OVRTask
+                .Build(SetSpaceComponentStatus(Handle, Type, enabled, timeout, out var requestId), requestId)
+                .ToTask(failureValue: false);
     }
 
     /// <summary>
@@ -332,7 +355,7 @@ public readonly partial struct OVRSharable : IOVRAnchorComponent<OVRSharable>, I
     /// </remarks>
     /// <param name="enabled">The desired state of the component.</param>
     /// <param name="timeout">The timeout, in seconds, for the operation. Use zero to indicate an infinite timeout.</param>
-    /// <returns>Returns an <see cref="OVRTask{T}" /> whose result indicates the result of the operation.</returns>
+    /// <returns>Returns an <see cref="OVRTask"/>&lt;bool&gt; whose result indicates the result of the operation.</returns>
     [Obsolete("Use SetEnabledAsync instead.")]
     public OVRTask<bool> SetEnabledSafeAsync(bool enabled, double timeout = 0) => SetEnabledAsync(enabled, timeout);
 
@@ -387,11 +410,15 @@ public readonly partial struct OVRSharable : IOVRAnchorComponent<OVRSharable>, I
 
 public readonly partial struct OVRBounded2D : IOVRAnchorComponent<OVRBounded2D>, IEquatable<OVRBounded2D>
 {
+    /// @cond
+
     SpaceComponentType IOVRAnchorComponent<OVRBounded2D>.Type => Type;
 
     ulong IOVRAnchorComponent<OVRBounded2D>.Handle => Handle;
 
     OVRBounded2D IOVRAnchorComponent<OVRBounded2D>.FromAnchor(OVRAnchor anchor) => new OVRBounded2D(anchor);
+
+    /// @endcond
 
     /// <summary>
     /// A null representation of an OVRBounded2D.
@@ -411,8 +438,14 @@ public readonly partial struct OVRBounded2D : IOVRAnchorComponent<OVRBounded2D>,
     /// </summary>
     public bool IsEnabled => !IsNull && GetSpaceComponentStatus(Handle, Type, out var enabled, out var pending) && enabled && !pending;
 
+
+
+
+    /// @cond
     OVRTask<bool> IOVRAnchorComponent<OVRBounded2D>.SetEnabledAsync(bool enabled, double timeout)
         => throw new NotSupportedException("The Bounded2D component cannot be enabled or disabled.");
+    /// @endcond
+
 
     /// <summary>
     /// Compares this component for equality with <paramref name="other" />.
@@ -465,11 +498,15 @@ public readonly partial struct OVRBounded2D : IOVRAnchorComponent<OVRBounded2D>,
 
 public readonly partial struct OVRBounded3D : IOVRAnchorComponent<OVRBounded3D>, IEquatable<OVRBounded3D>
 {
+    /// @cond
+
     SpaceComponentType IOVRAnchorComponent<OVRBounded3D>.Type => Type;
 
     ulong IOVRAnchorComponent<OVRBounded3D>.Handle => Handle;
 
     OVRBounded3D IOVRAnchorComponent<OVRBounded3D>.FromAnchor(OVRAnchor anchor) => new OVRBounded3D(anchor);
+
+    /// @endcond
 
     /// <summary>
     /// A null representation of an OVRBounded3D.
@@ -489,8 +526,14 @@ public readonly partial struct OVRBounded3D : IOVRAnchorComponent<OVRBounded3D>,
     /// </summary>
     public bool IsEnabled => !IsNull && GetSpaceComponentStatus(Handle, Type, out var enabled, out var pending) && enabled && !pending;
 
+
+
+
+    /// @cond
     OVRTask<bool> IOVRAnchorComponent<OVRBounded3D>.SetEnabledAsync(bool enabled, double timeout)
         => throw new NotSupportedException("The Bounded3D component cannot be enabled or disabled.");
+    /// @endcond
+
 
     /// <summary>
     /// Compares this component for equality with <paramref name="other" />.
@@ -543,11 +586,15 @@ public readonly partial struct OVRBounded3D : IOVRAnchorComponent<OVRBounded3D>,
 
 public readonly partial struct OVRSemanticLabels : IOVRAnchorComponent<OVRSemanticLabels>, IEquatable<OVRSemanticLabels>
 {
+    /// @cond
+
     SpaceComponentType IOVRAnchorComponent<OVRSemanticLabels>.Type => Type;
 
     ulong IOVRAnchorComponent<OVRSemanticLabels>.Handle => Handle;
 
     OVRSemanticLabels IOVRAnchorComponent<OVRSemanticLabels>.FromAnchor(OVRAnchor anchor) => new OVRSemanticLabels(anchor);
+
+    /// @endcond
 
     /// <summary>
     /// A null representation of an OVRSemanticLabels.
@@ -567,8 +614,14 @@ public readonly partial struct OVRSemanticLabels : IOVRAnchorComponent<OVRSemant
     /// </summary>
     public bool IsEnabled => !IsNull && GetSpaceComponentStatus(Handle, Type, out var enabled, out var pending) && enabled && !pending;
 
+
+
+
+    /// @cond
     OVRTask<bool> IOVRAnchorComponent<OVRSemanticLabels>.SetEnabledAsync(bool enabled, double timeout)
         => throw new NotSupportedException("The SemanticLabels component cannot be enabled or disabled.");
+    /// @endcond
+
 
     /// <summary>
     /// Compares this component for equality with <paramref name="other" />.
@@ -621,11 +674,15 @@ public readonly partial struct OVRSemanticLabels : IOVRAnchorComponent<OVRSemant
 
 public readonly partial struct OVRRoomLayout : IOVRAnchorComponent<OVRRoomLayout>, IEquatable<OVRRoomLayout>
 {
+    /// @cond
+
     SpaceComponentType IOVRAnchorComponent<OVRRoomLayout>.Type => Type;
 
     ulong IOVRAnchorComponent<OVRRoomLayout>.Handle => Handle;
 
     OVRRoomLayout IOVRAnchorComponent<OVRRoomLayout>.FromAnchor(OVRAnchor anchor) => new OVRRoomLayout(anchor);
+
+    /// @endcond
 
     /// <summary>
     /// A null representation of an OVRRoomLayout.
@@ -645,8 +702,14 @@ public readonly partial struct OVRRoomLayout : IOVRAnchorComponent<OVRRoomLayout
     /// </summary>
     public bool IsEnabled => !IsNull && GetSpaceComponentStatus(Handle, Type, out var enabled, out var pending) && enabled && !pending;
 
+
+
+
+    /// @cond
     OVRTask<bool> IOVRAnchorComponent<OVRRoomLayout>.SetEnabledAsync(bool enabled, double timeout)
         => throw new NotSupportedException("The RoomLayout component cannot be enabled or disabled.");
+    /// @endcond
+
 
     /// <summary>
     /// Compares this component for equality with <paramref name="other" />.
@@ -699,11 +762,15 @@ public readonly partial struct OVRRoomLayout : IOVRAnchorComponent<OVRRoomLayout
 
 public readonly partial struct OVRAnchorContainer : IOVRAnchorComponent<OVRAnchorContainer>, IEquatable<OVRAnchorContainer>
 {
+    /// @cond
+
     SpaceComponentType IOVRAnchorComponent<OVRAnchorContainer>.Type => Type;
 
     ulong IOVRAnchorComponent<OVRAnchorContainer>.Handle => Handle;
 
     OVRAnchorContainer IOVRAnchorComponent<OVRAnchorContainer>.FromAnchor(OVRAnchor anchor) => new OVRAnchorContainer(anchor);
+
+    /// @endcond
 
     /// <summary>
     /// A null representation of an OVRAnchorContainer.
@@ -723,8 +790,14 @@ public readonly partial struct OVRAnchorContainer : IOVRAnchorComponent<OVRAncho
     /// </summary>
     public bool IsEnabled => !IsNull && GetSpaceComponentStatus(Handle, Type, out var enabled, out var pending) && enabled && !pending;
 
+
+
+
+    /// @cond
     OVRTask<bool> IOVRAnchorComponent<OVRAnchorContainer>.SetEnabledAsync(bool enabled, double timeout)
         => throw new NotSupportedException("The AnchorContainer component cannot be enabled or disabled.");
+    /// @endcond
+
 
     /// <summary>
     /// Compares this component for equality with <paramref name="other" />.
@@ -777,11 +850,15 @@ public readonly partial struct OVRAnchorContainer : IOVRAnchorComponent<OVRAncho
 
 public readonly partial struct OVRTriangleMesh : IOVRAnchorComponent<OVRTriangleMesh>, IEquatable<OVRTriangleMesh>
 {
+    /// @cond
+
     SpaceComponentType IOVRAnchorComponent<OVRTriangleMesh>.Type => Type;
 
     ulong IOVRAnchorComponent<OVRTriangleMesh>.Handle => Handle;
 
     OVRTriangleMesh IOVRAnchorComponent<OVRTriangleMesh>.FromAnchor(OVRAnchor anchor) => new OVRTriangleMesh(anchor);
+
+    /// @endcond
 
     /// <summary>
     /// A null representation of an OVRTriangleMesh.
@@ -801,8 +878,14 @@ public readonly partial struct OVRTriangleMesh : IOVRAnchorComponent<OVRTriangle
     /// </summary>
     public bool IsEnabled => !IsNull && GetSpaceComponentStatus(Handle, Type, out var enabled, out var pending) && enabled && !pending;
 
+
+
+
+    /// @cond
     OVRTask<bool> IOVRAnchorComponent<OVRTriangleMesh>.SetEnabledAsync(bool enabled, double timeout)
         => throw new NotSupportedException("The TriangleMesh component cannot be enabled or disabled.");
+    /// @endcond
+
 
     /// <summary>
     /// Compares this component for equality with <paramref name="other" />.
@@ -854,3 +937,110 @@ public readonly partial struct OVRTriangleMesh : IOVRAnchorComponent<OVRTriangle
 }
 
 
+
+public readonly partial struct OVRDynamicObject : IOVRAnchorComponent<OVRDynamicObject>, IEquatable<OVRDynamicObject>
+{
+    /// @cond
+
+    SpaceComponentType IOVRAnchorComponent<OVRDynamicObject>.Type => Type;
+
+    ulong IOVRAnchorComponent<OVRDynamicObject>.Handle => Handle;
+
+    OVRDynamicObject IOVRAnchorComponent<OVRDynamicObject>.FromAnchor(OVRAnchor anchor) => new OVRDynamicObject(anchor);
+
+    /// @endcond
+
+    /// <summary>
+    /// A null representation of an OVRDynamicObject.
+    /// </summary>
+    /// <remarks>
+    /// Use this to compare with another component to determine whether it is null.
+    /// </remarks>
+    public static readonly OVRDynamicObject Null = default;
+
+    /// <summary>
+    /// Whether this object represents a valid anchor component.
+    /// </summary>
+    public bool IsNull => Handle == 0;
+
+    /// <summary>
+    /// True if this component is enabled and no change to its enabled status is pending.
+    /// </summary>
+    public bool IsEnabled => !IsNull && GetSpaceComponentStatus(Handle, Type, out var enabled, out var pending) && enabled && !pending;
+
+
+
+
+    /// @cond
+    OVRTask<bool> IOVRAnchorComponent<OVRDynamicObject>.SetEnabledAsync(bool enabled, double timeout)
+        => throw new NotSupportedException("The DynamicObject component cannot be enabled or disabled.");
+    /// @endcond
+
+
+    /// <summary>
+    /// Compares this component for equality with <paramref name="other" />.
+    /// </summary>
+    /// <param name="other">The other component to compare with.</param>
+    /// <returns>True if both components belong to the same <see cref="OVRAnchor" />, otherwise false.</returns>
+    public bool Equals(OVRDynamicObject other) => Handle == other.Handle;
+
+    /// <summary>
+    /// Compares two components for equality.
+    /// </summary>
+    /// <param name="lhs">The component to compare with <paramref name="rhs" />.</param>
+    /// <param name="rhs">The component to compare with <paramref name="lhs" />.</param>
+    /// <returns>True if both components belong to the same <see cref="OVRAnchor" />, otherwise false.</returns>
+    public static bool operator ==(OVRDynamicObject lhs, OVRDynamicObject rhs) => lhs.Equals(rhs);
+
+    /// <summary>
+    /// Compares two components for inequality.
+    /// </summary>
+    /// <param name="lhs">The component to compare with <paramref name="rhs" />.</param>
+    /// <param name="rhs">The component to compare with <paramref name="lhs" />.</param>
+    /// <returns>True if the components do not belong to the same <see cref="OVRAnchor" />, otherwise false.</returns>
+    public static bool operator !=(OVRDynamicObject lhs, OVRDynamicObject rhs) => !lhs.Equals(rhs);
+
+    /// <summary>
+    /// Compares this component for equality with <paramref name="obj" />.
+    /// </summary>
+    /// <param name="obj">The `object` to compare with.</param>
+    /// <returns>True if <paramref name="obj" /> is an OVRDynamicObject and <see cref="Equals(OVRDynamicObject)" /> is true, otherwise false.</returns>
+    public override bool Equals(object obj) => obj is OVRDynamicObject other && Equals(other);
+
+    /// <summary>
+    /// Gets a hashcode suitable for use in a Dictionary or HashSet.
+    /// </summary>
+    /// <returns>A hashcode for this component.</returns>
+    public override int GetHashCode() => unchecked(Handle.GetHashCode() * 486187739 + ((int)Type).GetHashCode());
+
+    /// <summary>
+    /// Gets a string representation of this component.
+    /// </summary>
+    /// <returns>A string representation of this component.</returns>
+    public override string ToString() => $"{Handle}.DynamicObject";
+
+    internal SpaceComponentType Type => SpaceComponentType.DynamicObject;
+
+    internal ulong Handle { get; }
+
+    private OVRDynamicObject(OVRAnchor anchor) => Handle = anchor.Handle;
+}
+
+
+
+partial struct OVRAnchor
+{
+    internal static readonly Dictionary<Type, SpaceComponentType> _typeMap = new()
+    {
+        { typeof(OVRLocatable), SpaceComponentType.Locatable },
+        { typeof(OVRStorable), SpaceComponentType.Storable },
+        { typeof(OVRSharable), SpaceComponentType.Sharable },
+        { typeof(OVRBounded2D), SpaceComponentType.Bounded2D },
+        { typeof(OVRBounded3D), SpaceComponentType.Bounded3D },
+        { typeof(OVRSemanticLabels), SpaceComponentType.SemanticLabels },
+        { typeof(OVRRoomLayout), SpaceComponentType.RoomLayout },
+        { typeof(OVRAnchorContainer), SpaceComponentType.SpaceContainer },
+        { typeof(OVRTriangleMesh), SpaceComponentType.TriangleMesh },
+        { typeof(OVRDynamicObject), SpaceComponentType.DynamicObject },
+    };
+}

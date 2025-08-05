@@ -23,11 +23,16 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
+using Meta.XR.Editor.Id;
+using Meta.XR.Editor.Settings;
+using Meta.XR.Editor.ToolingSupport;
+using Meta.XR.Guides.Editor;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Assertions;
 using UnityEngine.SceneManagement;
+using Meta.XR.Editor.UPST.Notifications;
 
 
 namespace Meta.XR.BuildingBlocks.Editor
@@ -39,8 +44,36 @@ namespace Meta.XR.BuildingBlocks.Editor
         protected virtual bool UsesPrefab => true;
         internal bool GetUsesPrefab => UsesPrefab;
 
+        internal string GuidedSetupName
+        {
+            get => guidedSetupName;
+            set => guidedSetupName = value;
+        }
+
+        // Indicates whether the current block can be added over selected GameObject(s).
+        // Override this value in custom BlockData class to show "Add to Selected" button
+        // in Block's detail page.
+        internal virtual bool CanBeAddedOverGameObject => false;
+
+        [SerializeField] internal int selectedGuidedSetupIndex;
         [SerializeField] internal List<string> externalBlockDependencies;
         [SerializeField] internal List<string> dependencies;
+        [SerializeField] internal string guidedSetupName;
+
+        internal virtual IReadOnlyCollection<InstallationStepInfo> InstallationSteps
+        {
+            get
+            {
+                if (!UsesPrefab) return Array.Empty<InstallationStepInfo>();
+
+                return new List<InstallationStepInfo>
+                {
+                    new(Prefab, "Instantiates a {0} prefab."),
+                    new(null, $"Renames the instantiated prefab to <b>{Utils.BlockPublicTag} {BlockName}</b>.")
+                };
+            }
+        }
+
 
         public IEnumerable<BlockData> Dependencies =>
             (dependencies ?? Enumerable.Empty<string>())
@@ -59,20 +92,37 @@ namespace Meta.XR.BuildingBlocks.Editor
         [SerializeField]
         internal string usageInstructions;
 
+        [Tooltip("(Optional) Name of the feature documentation")]
+        [SerializeField]
+        internal string featureDocumentationName;
+
+        [Tooltip("(Optional) Link to the feature documentation")]
+        [SerializeField]
+        internal string featureDocumentationUrl;
+
         public string UsageInstructions => usageInstructions;
+        public string FeatureDocumentationName => featureDocumentationName;
+        public string FeatureDocumentationUrl => featureDocumentationUrl;
         public bool IsSingleton => isSingleton;
 
 
-        internal override async void AddToProject(GameObject selectedGameObject = null, Action onInstall = null)
+        internal override async Task AddToProject(GameObject selectedGameObject = null, Action onInstall = null)
         {
+            NotificationsScheduler.PauseForSeconds(30);
+
+            UsageSettings.UsesBuildingBlocks.SetValue(true);
+
             using (new OVREditorUtils.UndoScope($"Install {Utils.BlockPublicTag} {BlockName}"))
             {
                 await InstallWithDependenciesAndCommit(selectedGameObject);
                 onInstall?.Invoke();
+
+                // Update local block usage data
+                Utils.UpdateBlockUsageFrequency(this);
             }
         }
 
-        internal override async void AddToObjects(List<GameObject> selectedGameObjects)
+        internal override async Task AddToObjects(List<GameObject> selectedGameObjects)
         {
             using (new OVREditorUtils.UndoScope($"Install {Utils.BlockPublicTag} {BlockName}"))
             {
@@ -81,9 +131,9 @@ namespace Meta.XR.BuildingBlocks.Editor
         }
 
         [ContextMenu("Install")]
-        private void ContextMenuInstall()
+        private async void ContextMenuInstall()
         {
-            AddToProject(null, null);
+            await AddToProject(null, null);
         }
 
         private async Task InstallWithDependenciesAndCommit(List<GameObject> selectedGameObjects)
@@ -101,22 +151,38 @@ namespace Meta.XR.BuildingBlocks.Editor
                 {
                     installedObjects = await InstallWithDependencies(selectedGameObjects);
                 }
-                SaveScene();
-                FixSetupRules();
 
-                EditorApplication.delayCall += () => { Utils.SelectBlocksInScene(installedObjects); };
+                SaveScene();
+                var createdBlocks =
+                    installedObjects.SelectMany(gameObject => gameObject.GetComponents<BuildingBlock>());
+                await FixSetupRules(createdBlocks);
+
+                // Wait for 1 frame.
+                await Task.Yield();
+                Utils.SelectBlocksInScene(installedObjects);
             }
             catch (Exception e)
             {
+                if (e is not InstallationCancelledException)
+                {
+                    Debug.LogError($"Error installing Building Block {BlockName}: {e.Message} \n {e.StackTrace}");
+                }
+
                 installException = e;
                 throw;
             }
             finally
             {
                 OVRTelemetry.Start(OVRTelemetryConstants.BB.MarkerId.InstallBlockData)
-                    .SetResult(installException == null ? OVRPlugin.Qpl.ResultType.Success : OVRPlugin.Qpl.ResultType.Fail)
+                    .SetResult(installException switch
+                    {
+                        null => OVRPlugin.Qpl.ResultType.Success,
+                        InstallationCancelledException => OVRPlugin.Qpl.ResultType.Cancel,
+                        _ => OVRPlugin.Qpl.ResultType.Fail
+                    })
                     .AddAnnotation(OVRTelemetryConstants.BB.AnnotationType.BlockId, Id)
-                    .AddAnnotationIfNotNullOrEmpty(OVRTelemetryConstants.BB.AnnotationType.Error, installException?.Message)
+                    .AddAnnotationIfNotNullOrEmpty(OVRTelemetryConstants.BB.AnnotationType.Error,
+                        installException?.Message + "\n" + installException?.StackTrace)
                     .Send();
             }
         }
@@ -126,36 +192,35 @@ namespace Meta.XR.BuildingBlocks.Editor
             await InstallWithDependenciesAndCommit(new List<GameObject> { selectedGameObject });
         }
 
-        internal static void FixSetupRules()
+        internal static async Task FixSetupRules(IEnumerable<BuildingBlock> blocks)
         {
             var buildTargetGroup = BuildPipeline.GetBuildTargetGroup(EditorUserBuildSettings.activeBuildTarget);
-            UpdateTasks(buildTargetGroup, FixTasks);
-        }
 
-        private static void FixTasks(OVRConfigurationTaskProcessor processor)
-        {
-            OVRProjectSetup.FixTasks(processor.BuildTargetGroup, tasks => tasks
-                .Where(task =>
-                    !task.IsDone(processor.BuildTargetGroup)
-                    && !task.IsIgnored(processor.BuildTargetGroup)
-                    && task.Level.GetValue(processor.BuildTargetGroup) == OVRProjectSetup.TaskLevel.Required)
-                .ToList(), blocking: false, onCompleted: AfterFixApply);
-        }
+            await OVRProjectSetup.UpdateTasksAsync(buildTargetGroup, logMessages: OVRProjectSetup.LogMessages.Disabled);
 
-        private static void UpdateTasks(BuildTargetGroup buildTargetGroup,
-            Action<OVRConfigurationTaskProcessor> onCompleted = null)
-        {
-            OVRProjectSetup.UpdateTasks(buildTargetGroup, logMessages: OVRProjectSetup.LogMessages.Disabled,
-                blocking: false, onCompleted: onCompleted);
-        }
+            var additionalRules = blocks
+                .SelectMany<BuildingBlock, OVRConfigurationTask>(block => block.GetAssociatedRules()).ToList();
 
-        private static void AfterFixApply(OVRConfigurationTaskProcessor processor)
-        {
+            bool IsRequired(OVRConfigurationTask task) =>
+                !task.IsDone(buildTargetGroup)
+                && !task.IsIgnored(buildTargetGroup)
+                && (task.Level.GetValue(buildTargetGroup) == OVRProjectSetup.TaskLevel.Required
+                    || additionalRules.Contains(task));
+
+            await OVRProjectSetup.FixTasksAsync(buildTargetGroup, tasks => tasks
+                .Where(IsRequired)
+                .ToList());
+
             AssetDatabase.SaveAssets();
-            UpdateTasks(processor.BuildTargetGroup);
+
+            await OVRProjectSetup.UpdateTasksAsync(buildTargetGroup, logMessages: OVRProjectSetup.LogMessages.Disabled);
         }
 
-        internal override bool CanBeAdded => !HasMissingDependencies && !IsSingletonAndAlreadyPresent && !HasMissingPackageDependencies;
+        internal override bool IsInstallable =>
+            base.IsInstallable
+            && !HasMissingDependencies
+            && !IsSingletonAndAlreadyPresent
+            && !HasMissingPackageDependencies;
 
         internal bool HasMissingPackageDependencies => GetMissingPackageDependencies.Any();
 
@@ -182,6 +247,7 @@ namespace Meta.XR.BuildingBlocks.Editor
             {
                 createdObjects.AddRange(await InstallWithDependencies(obj));
             }
+
             return createdObjects;
         }
 
@@ -189,13 +255,14 @@ namespace Meta.XR.BuildingBlocks.Editor
         {
             if (IsSingletonAndAlreadyPresent)
             {
-                throw new InvalidOperationException(
+                throw new InstallationCancelledException(
                     $"Block {BlockName} is a singleton and already present in the scene so it cannot be installed.");
             }
 
             if (HasMissingDependencies)
             {
-                throw new InvalidOperationException($"A dependency of block {BlockName} is not present in the project: {string.Join(", ", GetMissingDependencies)}");
+                throw new InstallationCancelledException(
+                    $"A dependency of block {BlockName} is not present in the project: {string.Join(", ", GetMissingDependencies)}");
             }
 
             using (new OVREditorUtils.UndoScope($"Install {Utils.BlockPublicTag} {BlockName}"))
@@ -212,7 +279,7 @@ namespace Meta.XR.BuildingBlocks.Editor
             return await InstallBlockAsync(selectedGameObject);
         }
 
-        internal async Task<List<GameObject>> InstallBlockAsync(GameObject selectedGameObject)
+        protected async Task<List<GameObject>> InstallBlockAsync(GameObject selectedGameObject)
         {
             var spawnedObjects = await InstallRoutineAsync(selectedGameObject);
 
@@ -228,7 +295,11 @@ namespace Meta.XR.BuildingBlocks.Editor
                 while (UnityEditorInternal.ComponentUtility.MoveComponentUp(block))
                 {
                 }
+
                 Undo.RegisterCompleteObjectUndo(block, $"Setup {nameof(ComponentType)}");
+
+                // Show guided setup window if available
+                ShowGuidedSetup();
 
                 OVRTelemetry.Start(OVRTelemetryConstants.BB.MarkerId.AddBlock)
                     .AddBlockInfo(block)
@@ -251,11 +322,35 @@ namespace Meta.XR.BuildingBlocks.Editor
             {
                 return new List<GameObject>();
             }
+
             var instance = Instantiate(Prefab, Vector3.zero, Quaternion.identity);
             instance.SetActive(true);
             instance.name = $"{Utils.BlockPublicTag} {BlockName}";
             Undo.RegisterCreatedObjectUndo(instance, "Create " + instance.name);
+
+            // Show guided setup window if any.
+            ShowGuidedSetup();
+
             return new List<GameObject> { instance };
+        }
+
+        private void ShowGuidedSetup()
+        {
+            string guidedSetupName = GuidedSetupName;
+            var interfaceBlock = this as InterfaceBlockData;
+            if (interfaceBlock != null && !string.IsNullOrEmpty(interfaceBlock.SelectedRoutine.guidedSetupName))
+            {
+                guidedSetupName = interfaceBlock.SelectedRoutine.guidedSetupName;
+            }
+
+            if (string.IsNullOrEmpty(guidedSetupName)) return;
+
+            var guideType = Type.GetType(guidedSetupName);
+            if (guideType == null || guideType.BaseType != typeof(GuidedSetup))
+                return;
+
+            var instance = Activator.CreateInstance(guideType);
+            (instance as GuidedSetup)?.ShowWindow(Origins.Component);
         }
 
         protected virtual Task<List<GameObject>> InstallRoutineAsync(GameObject selectedGameObject)
@@ -263,7 +358,8 @@ namespace Meta.XR.BuildingBlocks.Editor
             return Task.FromResult(InstallRoutine(selectedGameObject));
         }
 
-        private static async Task InstallDependenciesAsync(IEnumerable<BlockData> dependencies, GameObject selectedGameObject = null)
+        private static async Task InstallDependenciesAsync(IEnumerable<BlockData> dependencies,
+            GameObject selectedGameObject = null)
         {
             foreach (var dependency in dependencies)
             {
@@ -281,7 +377,7 @@ namespace Meta.XR.BuildingBlocks.Editor
             return FindObjectsByType<BuildingBlock>(FindObjectsSortMode.None).Any(x => x.BlockId == blockId);
         }
 
-        private bool IsBlockPresentInScene()
+        protected virtual bool IsBlockPresentInScene()
         {
             return IsBlockPresentInScene(Id);
         }
@@ -292,7 +388,7 @@ namespace Meta.XR.BuildingBlocks.Editor
         {
             if (!IsUpdateAvailableForBlock(block))
             {
-                throw new InvalidOperationException(
+                throw new InstallationCancelledException(
                     $"Block {BlockName} is already in the latest version.");
             }
 
@@ -345,5 +441,8 @@ namespace Meta.XR.BuildingBlocks.Editor
                        derivedMethodInfo != derivedMethodInfo.GetBaseDefinition();
             }
         }
+
+        internal virtual IEnumerable<OVRConfigurationTask> GetAssociatedRules(BuildingBlock block)
+            => Enumerable.Empty<OVRConfigurationTask>();
     }
 }

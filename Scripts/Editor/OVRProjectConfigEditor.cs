@@ -219,11 +219,11 @@ public class OVRProjectConfigEditor : Editor
 
                 // Anchor Support - linked to Shared Spatial Anchors and Scene
                 var anchorSupportRequired = projectConfig.sharedAnchorSupport != OVRProjectConfig.FeatureSupport.None;
-                var anchorSupportTooltip = "Anchor Support is required for Shared Spatial Anchor Support.";
+                var anchorSupportTooltip = "Anchor Support is required for Anchor And Space Sharing Support.";
                 anchorSupportRequired = anchorSupportRequired ||
                                         projectConfig.sceneSupport != OVRProjectConfig.FeatureSupport.None;
                 anchorSupportTooltip =
-                    "Anchor Support is required for Shared Spatial Anchor Support and/or Scene Support.";
+                    "Anchor Support is required for Anchor And Sharing Support and/or Scene Support.";
                 using (new EditorGUI.DisabledScope(anchorSupportRequired))
                 {
                     var tooltip = anchorSupportRequired ? anchorSupportTooltip : "";
@@ -243,6 +243,9 @@ public class OVRProjectConfigEditor : Editor
                     hasModified = true;
                 }
 
+                OVREditorUtil.SetupEnumField(projectConfig, "Colocation Session Support",
+                    ref projectConfig.colocationSessionSupport, ref hasModified);
+
 
                 // Scene Support
                 var sceneTooltip =
@@ -257,11 +260,32 @@ public class OVRProjectConfigEditor : Editor
                     hasModified = true;
                 }
 
+
                 // Passthrough support
                 OVREditorUtil.SetupEnumField(projectConfig, new GUIContent("Passthrough Support",
                         "Allows the application to use passthrough functionality. This option must be enabled at build time, otherwise initializing passthrough and creating passthrough layers in application scenes will fail."),
                     ref projectConfig._insightPassthroughSupport, ref hasModified);
+                if (hasModified && projectConfig._insightPassthroughSupport != OVRProjectConfig.FeatureSupport.None)
+                {
+                    // Enable contextual passthrough for MR apps
+                    projectConfig._systemLoadingScreenBackground =
+                        OVRProjectConfig.SystemLoadingScreenBackground.ContextualPassthrough;
+                }
 
+                // Boundary Visibility Support
+                var boundaryVisibilityTooltip =
+                    "Enable support for modifying the Guardian boundary visibility. Requires Passthrough Support.";
+                OVREditorUtil.SetupEnumField(projectConfig,
+                    new GUIContent("Boundary Visibility Support", boundaryVisibilityTooltip),
+                    ref projectConfig.boundaryVisibilitySupport, ref hasModified);
+
+                // enable passthrough support if boundary visibility support is enabled
+                if (projectConfig.boundaryVisibilitySupport != OVRProjectConfig.FeatureSupport.None &&
+                    projectConfig._insightPassthroughSupport == OVRProjectConfig.FeatureSupport.None)
+                {
+                    projectConfig._insightPassthroughSupport = OVRProjectConfig.FeatureSupport.Supported;
+                    hasModified = true;
+                }
 
                 // Body Tracking Support
                 OVREditorUtil.SetupEnumField(projectConfig, "Body Tracking Support",
@@ -345,16 +369,22 @@ public class OVRProjectConfigEditor : Editor
                 }
 
                 // System Splash Screen Background: Black vs ContextualPassthrough
-                OVREditorUtil.SetupEnumField(
-                    projectConfig,
-                    new GUIContent(
-                        text: "System Splash Screen Background",
-                        tooltip: "Background shown by the Operating System during system splash screens:\n" +
-                                 "  \"Black\" - always black.\n" +
-                                 "  \"Passthrough (Contextual)\" - Passthrough, if the user has passthrough active in home. Black otherwise."),
-                    ref projectConfig._systemLoadingScreenBackground,
-                    ref hasModified
-                );
+                bool systemSplashScreenBackgroundCustomizable =
+                    projectConfig.insightPassthroughSupport == OVRProjectConfig.FeatureSupport.None;
+                using (new EditorGUI.DisabledGroupScope(!systemSplashScreenBackgroundCustomizable))
+                {
+                    OVREditorUtil.SetupEnumField(
+                        projectConfig,
+                        new GUIContent(
+                            text: "System Splash Screen Background",
+                            tooltip: "Background shown by the Operating System during system splash screens:\n" +
+                                     "  \"Black\" - always black.\n" +
+                                     "  \"Passthrough (Contextual)\" - Passthrough, if the user has passthrough active in home. Black otherwise." +
+                                     (!systemSplashScreenBackgroundCustomizable ? "\n\nReadonly for current Passthrough Support value." : "")),
+                        ref projectConfig._systemLoadingScreenBackground,
+                        ref hasModified
+                    );
+                }
 
                 if (projectConfig.systemLoadingScreenBackground == OVRProjectConfig.SystemLoadingScreenBackground.ContextualPassthrough)
                 {
@@ -386,15 +416,45 @@ public class OVRProjectConfigEditor : Editor
 
             case eProjectConfigTab.BuildSettings:
 
-                OVREditorUtil.SetupBoolField(projectConfig, new GUIContent("Skip Unneeded Shaders",
-                        "If checked, prevent building shaders that are not used by default to reduce time spent when building."),
-                    ref projectConfig.skipUnneededShaders, ref hasModified,
-                    "https://developer.oculus.com/documentation/unity/unity-strip-shaders/");
+                var usingSRP = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline != null;
+                if (usingSRP && projectConfig.skipUnneededShaders)
+                {
+                    projectConfig.skipUnneededShaders = false;
+                }
+
+                using (new EditorGUI.DisabledScope(usingSRP))
+                {
+                    OVREditorUtil.SetupBoolField(projectConfig, new GUIContent("Skip Unneeded Shaders",
+                        "If checked, prevent building shaders (BiRP only) that are not used by default to reduce time spent when building."),
+                        ref projectConfig.skipUnneededShaders, ref hasModified,
+                        "https://developer.oculus.com/documentation/unity/unity-strip-shaders/");
+                }
 
                 OVREditorUtil.SetupBoolField(projectConfig, new GUIContent("IL2CPP Link Time Optimization",
                         "If checked, IL2CPP will compile code with link time optimization in release build."),
                     ref projectConfig.enableIL2CPPLTO, ref hasModified,
                     "https://clang.llvm.org/docs/ThinLTO.html");
+
+                EditorGUILayout.LabelField("Android Manifest Settings", EditorStyles.boldLabel);
+                OVREditorUtil.SetupBoolField(projectConfig, new GUIContent("Remove Existing Gradle AndroidManifest per Build",
+                    "If checked, this will always delete the AndroidManifest file in the gradle project before a build which is known to prevent the AndroidManfiest from updating properly."),
+                    ref projectConfig.removeGradleManifest, ref hasModified);
+                OVREditorUtil.SetupBoolField(projectConfig, new GUIContent("Horizon OS SDK Tag", "If checked, the application can specify the minimum required Horizon OS SDK version needed to run and the target version the application was created for."),
+                    ref projectConfig.horizonOsSdkEnabled, ref hasModified);
+                if (projectConfig.horizonOsSdkEnabled)
+                {
+                    var sdkLabels = new GUIContent[OVRProjectConfig.horizonOsSdkVersions.Length];
+                    for (var i = 0; i < OVRProjectConfig.horizonOsSdkVersions.Length; i++)
+                        sdkLabels[i] = new GUIContent(OVRProjectConfig.horizonOsSdkVersions[i].ToString());
+                    var minSdkIndex = Array.IndexOf(OVRProjectConfig.horizonOsSdkVersions, projectConfig.minHorizonOsSdkVersion);
+                    var targetSdkIndex = Array.IndexOf(OVRProjectConfig.horizonOsSdkVersions, projectConfig.targetHorizonOsSdkVersion);
+
+                    OVREditorUtil.SetupPopupField(projectConfig, "Minimum SDK Version", ref minSdkIndex, sdkLabels, ref hasModified);
+                    OVREditorUtil.SetupPopupField(projectConfig, "Target SDK Version", ref targetSdkIndex, sdkLabels, ref hasModified);
+
+                    projectConfig.minHorizonOsSdkVersion = OVRProjectConfig.horizonOsSdkVersions[minSdkIndex];
+                    projectConfig.targetHorizonOsSdkVersion = OVRProjectConfig.horizonOsSdkVersions[targetSdkIndex];
+                }
                 break;
 
             case eProjectConfigTab.Security:
@@ -420,7 +480,6 @@ public class OVRProjectConfigEditor : Editor
                 OVREditorUtil.SetupBoolField(projectConfig, new GUIContent("Experimental Features Enabled",
                         "If checked, this application can use experimental features. Note that such features are for developer use only. This option must be disabled when submitting to the Oculus Store."),
                     ref projectConfig.experimentalFeaturesEnabled, ref hasModified);
-
 
                 break;
         }

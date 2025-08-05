@@ -28,7 +28,7 @@ using System.IO;
 
 public class OVRSystemProfilerPanel : EditorWindow
 {
-    [MenuItem("Oculus/Tools/(Deprecated) Oculus Profiler Panel", false, 200000)]
+    [MenuItem("Meta/Tools/(Deprecated) Oculus Profiler Panel", false, 200000)]
     public static void ShowWindow()
     {
         EditorWindow.GetWindow(typeof(OVRSystemProfilerPanel), false, "Oculus Profiler");
@@ -667,7 +667,7 @@ public class OVRSystemProfilerPanel : EditorWindow
 
     void InitializeAndroidSdkPath()
     {
-        androidSdkRootPath = OVRConfig.Instance.GetAndroidSDKPath();
+        androidSdkRootPath = OVRConfig.GetAndroidSDKPathLocation();
     }
 
     // OnDestroy is called to close the EditorWindow window.

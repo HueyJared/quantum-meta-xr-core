@@ -37,7 +37,7 @@ using UnityEditor;
 public class MetaXRSimulatorEnabler : MonoBehaviour
 {
 #if !USING_META_XR_SIMULATOR
-    const string kDownloadSimulator = "Oculus/Download Meta XR Simulator";
+    const string kDownloadSimulator = "Meta/Download Meta XR Simulator";
 
     [MenuItem(kDownloadSimulator, false, 10000)]
     private static void DownloadSimulator()

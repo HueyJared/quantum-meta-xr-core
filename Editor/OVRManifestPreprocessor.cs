@@ -48,8 +48,13 @@ public class OVRManifestPreprocessor
     private static readonly string BuildManifestFilePathRelative =
         Path.Combine(BuildManifestFolderPathRelative, ManifestFileName);
 
-    [MenuItem("Oculus/Tools/Create store-compatible AndroidManifest.xml", false, 100000)]
+    [MenuItem("Meta/Tools/Create store-compatible AndroidManifest.xml", false, 100000)]
     public static void GenerateManifestForSubmission()
+    {
+        GenerateManifestForSubmissionInternal(silentMode: false);
+    }
+
+    private static void GenerateManifestForSubmissionInternal(bool silentMode)
     {
         var so = ScriptableObject.CreateInstance(typeof(OVRPluginInfo));
         var script = MonoScript.FromScriptableObject(so);
@@ -59,12 +64,15 @@ public class OVRManifestPreprocessor
 
         if (!File.Exists(srcFile))
         {
-            Debug.LogError("Cannot find Android manifest template for submission." +
-                           " Please delete the OVR folder and reimport the Oculus Utilities.");
+            if (!silentMode)
+            {
+                Debug.LogError("Cannot find Android manifest template for submission." +
+                               " Please delete the OVR folder and reimport the Oculus Utilities.");
+            }
             return;
         }
 
-        if (DoesAndroidManifestExist())
+        if (!silentMode && DoesAndroidManifestExist())
         {
             if (!EditorUtility.DisplayDialog("AndroidManifest.xml Already Exists!",
                     "Would you like to replace the existing manifest with a new one? All modifications will be lost.",
@@ -79,27 +87,49 @@ public class OVRManifestPreprocessor
             Directory.CreateDirectory(ManifestFolderPathAbsolute);
 
         PatchAndroidManifest(srcFile, BuildManifestFilePathAbsolute, false);
-
         AssetDatabase.Refresh();
+        ShowAndroidManifestInProject();
     }
 
+    [MenuItem("Meta/Tools/Update AndroidManifest.xml", isValidateFunction: true)]
+    [MenuItem("Meta/Tools/Remove AndroidManifest.xml", isValidateFunction: true)]
     public static bool DoesAndroidManifestExist()
     {
         // IO methods use absolute paths
         return File.Exists(BuildManifestFilePathAbsolute);
     }
 
-    [MenuItem("Oculus/Tools/Update AndroidManifest.xml")]
+    public static void GenerateOrUpdateAndroidManifest(bool silentMode)
+    {
+        if (DoesAndroidManifestExist())
+        {
+            UpdateAndroidManifestInternal(silentMode);
+        }
+        else
+        {
+            GenerateManifestForSubmissionInternal(silentMode);
+        }
+    }
+
+    [MenuItem("Meta/Tools/Update AndroidManifest.xml", false, 100000)]
     public static void UpdateAndroidManifest()
+    {
+        UpdateAndroidManifestInternal(silentMode: false);
+    }
+
+    private static void UpdateAndroidManifestInternal(bool silentMode)
     {
         if (!DoesAndroidManifestExist())
         {
-            Debug.LogError(
-                "Unable to update manifest because it does not exist! Run \"Create store-compatible AndroidManifest.xml\" first");
+            if (!silentMode)
+            {
+                Debug.LogError(
+                    "Unable to update manifest because it does not exist! Run \"Create store-compatible AndroidManifest.xml\" first");
+            }
             return;
         }
 
-        if (!EditorUtility.DisplayDialog("Update AndroidManifest.xml",
+        if (!silentMode && !EditorUtility.DisplayDialog("Update AndroidManifest.xml",
                 "This will overwrite all Oculus specific AndroidManifest Settings. Continue?", "Overwrite", "Cancel"))
         {
             return;
@@ -107,9 +137,10 @@ public class OVRManifestPreprocessor
 
         PatchAndroidManifest(BuildManifestFilePathAbsolute, skipExistingAttributes: false);
         AssetDatabase.Refresh();
+        ShowAndroidManifestInProject();
     }
 
-    [MenuItem("Oculus/Tools/Remove AndroidManifest.xml")]
+    [MenuItem("Meta/Tools/Remove AndroidManifest.xml", false, 100000)]
     public static void RemoveAndroidManifest()
     {
         // AssetDatabase functions uses relative paths
@@ -117,14 +148,35 @@ public class OVRManifestPreprocessor
         AssetDatabase.Refresh();
     }
 
-    private static void AddOrRemoveTag(XmlDocument doc, string @namespace, string path, string elementName, string name,
-        bool required, bool modifyIfFound, params string[] attrs) // name, value pairs
+    private static void ShowAndroidManifestInProject()
     {
-        var nodes = doc.SelectNodes(path + "/" + elementName);
+        if (!DoesAndroidManifestExist())
+            return;
+
+        Selection.activeObject = AssetDatabase.LoadAssetAtPath<TextAsset>(BuildManifestFilePathRelative);
+        EditorGUIUtility.PingObject(Selection.activeObject);
+    }
+
+    private static void AddOrRemoveTag(XmlDocument doc, string @namespace, string path, string elementName, string name,
+        bool required, bool modifyIfFound, string prefix = "", params string[] attrs) // name, value pairs
+    {
         XmlElement element = null;
-        foreach (XmlElement e in nodes)
+        XmlNodeList nodeList = null;
+        string rootXmlPath = path;
+        if (!string.IsNullOrEmpty(elementName))
         {
-            if (name == null || name == e.GetAttribute("name", @namespace))
+            rootXmlPath = path + "/" + elementName;
+            nodeList = doc.SelectNodes(rootXmlPath);
+        }
+        else
+        {
+            var node = doc.SelectSingleNode(rootXmlPath);
+            nodeList = node.ChildNodes;
+        }
+
+        foreach (XmlElement e in nodeList)
+        {
+            if (name == null || name == e.GetAttribute("name", @namespace) || name == e.LocalName)
             {
                 element = e;
                 break;
@@ -136,8 +188,15 @@ public class OVRManifestPreprocessor
             if (element == null)
             {
                 var parent = doc.SelectSingleNode(path);
-                element = doc.CreateElement(elementName);
-                element.SetAttribute("name", @namespace, name);
+                if (string.IsNullOrEmpty(elementName))
+                {
+                    element = doc.CreateElement(prefix, name, @namespace);
+                }
+                else
+                {
+                    element = doc.CreateElement(elementName);
+                    element.SetAttribute("name", @namespace, name);
+                }
                 parent.AppendChild(element);
             }
 
@@ -194,6 +253,44 @@ public class OVRManifestPreprocessor
         element.SetAttribute("replace", toolsNamespace, "android:value");
     }
 
+    private static void ApplyPrefixTag(XmlDocument doc, string @namespace, string path, string name, string prefix)
+    {
+        XmlElement element = (XmlElement)doc.SelectSingleNode("/manifest");
+        if (element == null)
+        {
+            UnityEngine.Debug.LogError("Could not find manifest tag in android manifest.");
+            return;
+        }
+
+        foreach (XmlElement e in element.ChildNodes)
+        {
+            if (name == e.Name)
+            {
+                var newElement = doc.CreateElement(prefix, name, @namespace);
+                foreach (XmlAttribute a in e.Attributes)
+                {
+                    newElement.SetAttribute(a.LocalName, @namespace, a.Value);
+                }
+                element.RemoveChild(e);
+                element.AppendChild(newElement);
+            }
+        }
+    }
+
+    public static XmlDocument GetAndroidManifestXmlDocument()
+    {
+        try
+        {
+            var doc = new XmlDocument();
+            doc.Load(BuildManifestFilePathAbsolute);
+            return doc;
+        }
+        catch (System.Exception)
+        {
+            return null;
+        }
+    }
+
     public static void PatchAndroidManifest(string sourceFile, string destinationFile = null,
         bool skipExistingAttributes = true, bool enableSecurity = false)
     {
@@ -206,8 +303,8 @@ public class OVRManifestPreprocessor
 
         try
         {
-            // Load android manfiest file
-            XmlDocument doc = new XmlDocument();
+            // Load android manifest file
+            var doc = new XmlDocument();
             doc.Load(sourceFile);
 
             string androidNamespaceURI;
@@ -226,6 +323,18 @@ public class OVRManifestPreprocessor
                 return;
             }
 
+            // Add Horizon OS SDK namespace
+            var horizonOsSdkNamespaceURI = "http://schemas.horizonos/sdk";
+            OVRProjectConfig projectConfig = OVRProjectConfig.CachedProjectConfig;
+            if (projectConfig.horizonOsSdkEnabled)
+            {
+                var namespaceAttribute = element.GetAttribute("xmlns:horizonos");
+                if (string.IsNullOrEmpty(namespaceAttribute))
+                {
+                    element.SetAttribute("xmlns:horizonos", horizonOsSdkNamespaceURI);
+                }
+            }
+
 #if UNITY_2023_2_OR_NEWER
             // replace UnityPlayerActivity to UnityPlayerGameActivity
             XmlElement activityNode = doc.SelectSingleNode("/manifest/application/activity") as XmlElement;
@@ -234,10 +343,17 @@ public class OVRManifestPreprocessor
             {
                 activityNode.SetAttribute("name", androidNamespaceURI, "com.unity3d.player.UnityPlayerGameActivity");
             }
+
+            // use a Theme.AppCompat theme for the compatbility with UnityPlayerGameActivity
+            string activityTheme = activityNode.GetAttribute("theme", androidNamespaceURI);
+            if (activityTheme == "@android:style/Theme.Black.NoTitleBar.Fullscreen")
+            {
+                activityNode.SetAttribute("theme", androidNamespaceURI, "@style/Theme.AppCompat.DayNight.NoActionBar");
+            }
 #endif
 
-            ApplyRequiredManfiestTags(doc, androidNamespaceURI, modifyIfFound, enableSecurity);
-            ApplyFeatureManfiestTags(doc, androidNamespaceURI, modifyIfFound);
+            ApplyRequiredManifestTags(doc, androidNamespaceURI, modifyIfFound, enableSecurity);
+            ApplyFeatureManifestTags(doc, androidNamespaceURI, modifyIfFound, horizonOsSdkNamespaceURI);
 
             // The following manifest entries are all handled through Oculus XR SDK Plugin
 #if !PRIORITIZE_OCULUS_XR_SETTINGS
@@ -246,19 +362,73 @@ public class OVRManifestPreprocessor
 #endif
 
 
+            var settings = new XmlWriterSettings
+            {
+                NewLineChars = GetSuggestedLineEnding(sourceFile),
+                Indent = true,
+                Encoding = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            };
 
-            doc.Save(destinationFile);
+            using (var writer = XmlWriter.Create(destinationFile, settings))
+            {
+                doc.Save(writer);
+            }
+
+            // noeol is an error to many linters. and POSIX.
+            // due to internal encoder discrepancies, we must re-open the file in order to remedy noeol.
+            using (var fileRW = new FileStream(destinationFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            using (var reader = new StreamReader(fileRW, settings.Encoding, detectEncodingFromByteOrderMarks: false, bufferSize: 256, leaveOpen: true))
+            using (var writer = new StreamWriter(fileRW, settings.Encoding, bufferSize: 256, leaveOpen: false))
+            {
+                string compliantNewline = settings.NewLineChars.EndsWith('\n') ? settings.NewLineChars : "\n";
+
+                fileRW.Seek(-1 * settings.Encoding.GetByteCount(compliantNewline), SeekOrigin.End);
+
+                var buf = new char[compliantNewline.Length];
+                _ = reader.ReadBlock(new System.Span<char>(buf));
+                if (new string(buf) != compliantNewline)
+                {
+                    writer.NewLine = compliantNewline;
+                    writer.Write(compliantNewline);
+                }
+            }
         }
         catch (System.Exception e)
         {
             UnityEngine.Debug.LogException(e);
         }
+
+        // see if the current file uses \r\n or \n by scanning the first line
+        // the first line in the xml file is ~50 chars
+        string GetSuggestedLineEnding(string filepath)
+        {
+            using var reader = File.OpenRead(filepath);
+            var prevChar = 'a';
+            for (var i = 0; i < 256; i++)
+            {
+                var cur = reader.ReadByte();
+                if (cur == -1) break;
+                var curChar = (char)cur;
+                if (curChar == '\n')
+                    return prevChar == '\r' ? "\r\n" : "\n";
+                prevChar = curChar;
+            }
+
+            return EditorSettings.lineEndingsForNewScripts switch
+            {
+                LineEndingsMode.Unix => "\n",
+                LineEndingsMode.Windows => "\r\n",
+                _ => System.Environment.NewLine,
+            };
+        }
     }
 
-    private static void ApplyRequiredManfiestTags(XmlDocument doc, string androidNamespaceURI, bool modifyIfFound,
+
+
+    private static void ApplyRequiredManifestTags(XmlDocument doc, string androidNamespaceURI, bool modifyIfFound,
         bool enableSecurity)
     {
-        OVRProjectConfig projectConfig = OVRProjectConfig.GetProjectConfig();
+        OVRProjectConfig projectConfig = OVRProjectConfig.CachedProjectConfig;
 
         AddOrRemoveTag(doc,
             androidNamespaceURI,
@@ -276,8 +446,9 @@ public class OVRManifestPreprocessor
             "android.hardware.vr.headtracking",
             OVRDeviceSelector.isTargetDeviceQuestFamily,
             true,
+            prefix: "",
             "version", "1",
-            "required", OVRProjectConfig.GetProjectConfig().allowOptional3DofHeadTracking ? "false" : "true");
+            "required", OVRProjectConfig.CachedProjectConfig.allowOptional3DofHeadTracking ? "false" : "true");
 
         // make sure android label and icon are set in the manifest
         AddOrRemoveTag(doc,
@@ -287,6 +458,7 @@ public class OVRManifestPreprocessor
             null,
             true,
             modifyIfFound,
+            prefix: "",
             "label", "@string/app_name",
             "icon", "@mipmap/app_icon",
             // Disable allowBackup in manifest and add Android NSC XML file
@@ -295,9 +467,9 @@ public class OVRManifestPreprocessor
         );
     }
 
-    private static void ApplyFeatureManfiestTags(XmlDocument doc, string androidNamespaceURI, bool modifyIfFound)
+    private static void ApplyFeatureManifestTags(XmlDocument doc, string androidNamespaceURI, bool modifyIfFound, string horizonOsSdkNamespaceURI = "")
     {
-        OVRProjectConfig projectConfig = OVRProjectConfig.GetProjectConfig();
+        OVRProjectConfig projectConfig = OVRProjectConfig.CachedProjectConfig;
         OVRRuntimeSettings runtimeSettings = OVRRuntimeSettings.GetRuntimeSettings();
 
         //============================================================================
@@ -308,9 +480,9 @@ public class OVRManifestPreprocessor
         // OVRProjectConfig.HandTrackingSupport.ControllersAndHands => manifest entry present and required=false
         // OVRProjectConfig.HandTrackingSupport.HandsOnly => manifest entry present and required=true
         OVRProjectConfig.HandTrackingSupport targetHandTrackingSupport =
-            OVRProjectConfig.GetProjectConfig().handTrackingSupport;
+            OVRProjectConfig.CachedProjectConfig.handTrackingSupport;
         OVRProjectConfig.HandTrackingVersion targetHandTrackingVersion =
-            OVRProjectConfig.GetProjectConfig().handTrackingVersion;
+            OVRProjectConfig.CachedProjectConfig.handTrackingVersion;
         bool handTrackingEntryNeeded = OVRDeviceSelector.isTargetDeviceQuestFamily &&
                                        (targetHandTrackingSupport !=
                                         OVRProjectConfig.HandTrackingSupport.ControllersOnly);
@@ -327,6 +499,7 @@ public class OVRManifestPreprocessor
             "oculus.software.handtracking",
             handTrackingEntryNeeded,
             modifyIfFound,
+            prefix: "",
             "required",
             (targetHandTrackingSupport == OVRProjectConfig.HandTrackingSupport.HandsOnly) ? "true" : "false");
         AddOrRemoveTag(doc,
@@ -344,6 +517,7 @@ public class OVRManifestPreprocessor
             "com.oculus.handtracking.frequency",
             handTrackingEntryNeeded,
             modifyIfFound,
+            prefix: "",
             "value", projectConfig.handTrackingFrequency.ToString());
 
         AddOrRemoveTag(doc,
@@ -353,6 +527,7 @@ public class OVRManifestPreprocessor
             "com.oculus.handtracking.version",
             handTrackingVersionEntryNeeded,
             modifyIfFound,
+            prefix: "",
             "value", handTrackingVersionValue);
 
         //============================================================================
@@ -364,6 +539,7 @@ public class OVRManifestPreprocessor
             "oculus.software.overlay_keyboard",
             projectConfig.requiresSystemKeyboard,
             modifyIfFound,
+            prefix: "",
             "required", "false");
 
         //============================================================================
@@ -375,13 +551,16 @@ public class OVRManifestPreprocessor
             "com.oculus.experimental.enabled",
             projectConfig.experimentalFeaturesEnabled,
             modifyIfFound,
+            prefix: "",
             "required", "true");
 
         //============================================================================
         // Anchor
-        OVRProjectConfig.AnchorSupport targetAnchorSupport = OVRProjectConfig.GetProjectConfig().anchorSupport;
+        OVRProjectConfig.AnchorSupport targetAnchorSupport = OVRProjectConfig.CachedProjectConfig.anchorSupport;
+        var sceneSupport = OVRProjectConfig.CachedProjectConfig.sceneSupport;
         bool anchorEntryNeeded = OVRDeviceSelector.isTargetDeviceQuestFamily &&
-                                 (targetAnchorSupport == OVRProjectConfig.AnchorSupport.Enabled);
+                                 (targetAnchorSupport == OVRProjectConfig.AnchorSupport.Enabled ||
+                                  sceneSupport != OVRProjectConfig.FeatureSupport.None);
 
         AddOrRemoveTag(doc,
             androidNamespaceURI,
@@ -391,7 +570,7 @@ public class OVRManifestPreprocessor
             anchorEntryNeeded,
             modifyIfFound);
 
-        var targetSharedAnchorSupport = OVRProjectConfig.GetProjectConfig().sharedAnchorSupport;
+        var targetSharedAnchorSupport = OVRProjectConfig.CachedProjectConfig.sharedAnchorSupport;
         bool sharedAnchorEntryNeeded = OVRDeviceSelector.isTargetDeviceQuestFamily &&
                                        targetSharedAnchorSupport != OVRProjectConfig.FeatureSupport.None;
 
@@ -403,6 +582,21 @@ public class OVRManifestPreprocessor
             sharedAnchorEntryNeeded,
             modifyIfFound);
 
+        //============================================================================
+        // Colocation Session
+        var targetColocationSessionSupport = OVRProjectConfig.CachedProjectConfig.colocationSessionSupport;
+        bool colocationSessionEntryNeeded = OVRDeviceSelector.isTargetDeviceQuestFamily &&
+                                         (targetColocationSessionSupport != OVRProjectConfig.FeatureSupport.None);
+
+        AddOrRemoveTag(doc,
+            androidNamespaceURI,
+            "/manifest",
+            "uses-permission",
+            "com.oculus.permission.USE_COLOCATION_DISCOVERY_API",
+            colocationSessionEntryNeeded,
+            modifyIfFound);
+
+
 
         //============================================================================
         // Passthrough
@@ -413,6 +607,7 @@ public class OVRManifestPreprocessor
             "com.oculus.feature.PASSTHROUGH",
             projectConfig.insightPassthroughSupport != OVRProjectConfig.FeatureSupport.None,
             modifyIfFound,
+            prefix: "",
             "required", projectConfig.insightPassthroughSupport.ToRequiredAttributeValue());
 
         //============================================================================
@@ -426,6 +621,7 @@ public class OVRManifestPreprocessor
                 "com.oculus.ossplash",
                 true,
                 true /*modifyIfFound*/,
+                prefix: "",
                 "value",
                 "true");
             AddOrRemoveTag(doc,
@@ -435,6 +631,7 @@ public class OVRManifestPreprocessor
                 "com.oculus.ossplash.type",
                 true,
                 true /*modifyIfFound*/,
+                prefix: "",
                 "value",
                 projectConfig.systemSplashScreenType.ToManifestTag());
             AddOrRemoveTag(doc,
@@ -444,6 +641,7 @@ public class OVRManifestPreprocessor
                 "com.oculus.ossplash.colorspace",
                 true,
                 true /*modifyIfFound*/,
+                prefix: "",
                 "value",
                 ColorSpaceToManifestTag(runtimeSettings.colorSpace));
         }
@@ -456,6 +654,7 @@ public class OVRManifestPreprocessor
             "com.oculus.ossplash.background",
             required: true,
             true /*modifyIfFound*/,
+            prefix: "",
             "value",
             projectConfig.systemLoadingScreenBackground == OVRProjectConfig.SystemLoadingScreenBackground.ContextualPassthrough
                 ? "passthrough-contextual"
@@ -463,7 +662,7 @@ public class OVRManifestPreprocessor
 
         //============================================================================
         // Render Model
-        OVRProjectConfig.RenderModelSupport renderModelSupport = OVRProjectConfig.GetProjectConfig().renderModelSupport;
+        OVRProjectConfig.RenderModelSupport renderModelSupport = OVRProjectConfig.CachedProjectConfig.renderModelSupport;
         bool renderModelEntryNeeded = OVRDeviceSelector.isTargetDeviceQuestFamily &&
                                       (renderModelSupport == OVRProjectConfig.RenderModelSupport.Enabled);
 
@@ -490,7 +689,7 @@ public class OVRManifestPreprocessor
         // OVRProjectConfig.TrackedKeyboardSupport.Supported => manifest entry present and required=false
         // OVRProjectConfig.TrackedKeyboardSupport.Required => manifest entry present and required=true
         OVRProjectConfig.TrackedKeyboardSupport targetTrackedKeyboardSupport =
-            OVRProjectConfig.GetProjectConfig().trackedKeyboardSupport;
+            OVRProjectConfig.CachedProjectConfig.trackedKeyboardSupport;
         bool trackedKeyboardEntryNeeded = OVRDeviceSelector.isTargetDeviceQuestFamily &&
                                           (targetTrackedKeyboardSupport !=
                                            OVRProjectConfig.TrackedKeyboardSupport.None);
@@ -502,6 +701,7 @@ public class OVRManifestPreprocessor
             "oculus.software.trackedkeyboard",
             trackedKeyboardEntryNeeded,
             modifyIfFound,
+            prefix: "",
             "required",
             (targetTrackedKeyboardSupport == OVRProjectConfig.TrackedKeyboardSupport.Required) ? "true" : "false");
         AddOrRemoveTag(doc,
@@ -515,7 +715,7 @@ public class OVRManifestPreprocessor
         //============================================================================
         // Body Tracking
         // If Quest is the target device, add the bodytracking manifest tags if needed
-        var targetBodyTrackingSupport = OVRProjectConfig.GetProjectConfig().bodyTrackingSupport;
+        var targetBodyTrackingSupport = OVRProjectConfig.CachedProjectConfig.bodyTrackingSupport;
         bool bodyTrackingEntryNeeded = OVRDeviceSelector.isTargetDeviceQuestFamily &&
                                        (targetBodyTrackingSupport != OVRProjectConfig.FeatureSupport.None);
 
@@ -528,6 +728,7 @@ public class OVRManifestPreprocessor
             (targetBodyTrackingSupport == OVRProjectConfig.FeatureSupport.Required)
                 ? true
                 : modifyIfFound, // If Required, we should override the current entry
+            prefix: "",
             "required", (targetBodyTrackingSupport == OVRProjectConfig.FeatureSupport.Required) ? "true" : "false");
         AddOrRemoveTag(doc,
             androidNamespaceURI,
@@ -539,7 +740,7 @@ public class OVRManifestPreprocessor
 
         //============================================================================
         // Face Tracking
-        var targetFaceTrackingSupport = OVRProjectConfig.GetProjectConfig().faceTrackingSupport;
+        var targetFaceTrackingSupport = OVRProjectConfig.CachedProjectConfig.faceTrackingSupport;
         bool faceTrackingEntryNeeded = OVRDeviceSelector.isTargetDeviceQuestFamily &&
                                        (targetFaceTrackingSupport != OVRProjectConfig.FeatureSupport.None);
 
@@ -552,6 +753,7 @@ public class OVRManifestPreprocessor
             (targetFaceTrackingSupport == OVRProjectConfig.FeatureSupport.Required)
                 ? true
                 : modifyIfFound, // If Required, we should override the current entry
+            prefix: "",
             "required", (targetFaceTrackingSupport == OVRProjectConfig.FeatureSupport.Required) ? "true" : "false");
         AddOrRemoveTag(doc,
             androidNamespaceURI,
@@ -570,7 +772,7 @@ public class OVRManifestPreprocessor
 
         //============================================================================
         // Eye Tracking
-        var targetEyeTrackingSupport = OVRProjectConfig.GetProjectConfig().eyeTrackingSupport;
+        var targetEyeTrackingSupport = OVRProjectConfig.CachedProjectConfig.eyeTrackingSupport;
 #if USING_XR_SDK_OPENXR
         if (IsOpenXRLoaderActive())
         {
@@ -597,6 +799,7 @@ public class OVRManifestPreprocessor
             (targetEyeTrackingSupport == OVRProjectConfig.FeatureSupport.Required)
                 ? true
                 : modifyIfFound, // If Required, we should override the current entry
+            prefix: "",
             "required", (targetEyeTrackingSupport == OVRProjectConfig.FeatureSupport.Required) ? "true" : "false");
         AddOrRemoveTag(doc,
             androidNamespaceURI,
@@ -608,7 +811,7 @@ public class OVRManifestPreprocessor
 
         //============================================================================
         // Virtual Keyboard
-        var virtualKeyboardSupport = OVRProjectConfig.GetProjectConfig().virtualKeyboardSupport;
+        var virtualKeyboardSupport = OVRProjectConfig.CachedProjectConfig.virtualKeyboardSupport;
         bool virtualKeyboardEntryNeeded = OVRDeviceSelector.isTargetDeviceQuestFamily &&
                                           (virtualKeyboardSupport != OVRProjectConfig.FeatureSupport.None);
 
@@ -621,11 +824,11 @@ public class OVRManifestPreprocessor
             (virtualKeyboardSupport == OVRProjectConfig.FeatureSupport.Required)
                 ? true
                 : modifyIfFound, // If Required, we should override the current entry
+            prefix: "",
             "required", (virtualKeyboardSupport == OVRProjectConfig.FeatureSupport.Required) ? "true" : "false");
 
         //============================================================================
         // Scene
-        var sceneSupport = OVRProjectConfig.GetProjectConfig().sceneSupport;
         bool sceneEntryNeeded = OVRDeviceSelector.isTargetDeviceQuestFamily &&
                                 (sceneSupport != OVRProjectConfig.FeatureSupport.None);
 
@@ -637,10 +840,23 @@ public class OVRManifestPreprocessor
             sceneEntryNeeded,
             modifyIfFound);
 
+        //============================================================================
+        // Boundary Visibility
+        var boundaryVisibilitySupport = OVRProjectConfig.CachedProjectConfig.boundaryVisibilitySupport;
+        bool boundaryVisibilityEntryNeeded = OVRDeviceSelector.isTargetDeviceQuestFamily &&
+                                (boundaryVisibilitySupport != OVRProjectConfig.FeatureSupport.None);
+
+        AddOrRemoveTag(doc,
+            androidNamespaceURI,
+            "/manifest",
+            "uses-permission",
+            "com.oculus.permission.BOUNDARY_VISIBILITY",
+            boundaryVisibilityEntryNeeded,
+            modifyIfFound);
 
         //============================================================================
         // Processor Favor
-        var processorFavor = OVRProjectConfig.GetProjectConfig().processorFavor;
+        var processorFavor = OVRProjectConfig.CachedProjectConfig.processorFavor;
         bool tradeCpuForGpuAmountNeeded = processorFavor != OVRProjectConfig.ProcessorFavor.FavorEqually;
 
         AddOrRemoveTag(doc,
@@ -650,7 +866,42 @@ public class OVRManifestPreprocessor
             "com.oculus.trade_cpu_for_gpu_amount",
             required: tradeCpuForGpuAmountNeeded,
             modifyIfFound: true,
+            prefix: "",
             "value", ((int)processorFavor).ToString());
+
+        //============================================================================
+        // Telemetry Project GUID
+        AddOrRemoveTag(doc,
+            androidNamespaceURI,
+            "/manifest/application",
+            "meta-data",
+            "com.oculus.telemetry.project_guid",
+            required: true,
+            modifyIfFound: true,
+            prefix: "",
+            "value",
+            runtimeSettings.TelemetryProjectGuid);
+
+        //============================================================================
+        // Horizon OS SDK
+        // If the store-compatible or any manifest override already has the horizon os sdk tag we need to re-add it with the proper
+        // prefix and namespace because the prefix get stripped out during the Unity build process which then kills the gradle build.
+        ApplyPrefixTag(doc, horizonOsSdkNamespaceURI, "", "uses-horizonos-sdk", "horizonos");
+        if (projectConfig.horizonOsSdkEnabled)
+        {
+            AddOrRemoveTag(doc,
+                horizonOsSdkNamespaceURI,
+                "/manifest",
+                "",
+                "uses-horizonos-sdk",
+                required: true,
+                modifyIfFound: true,
+                prefix: "horizonos",
+                "minSdkVersion",
+                projectConfig.minHorizonOsSdkVersion.ToString(),
+                "targetSdkVersion",
+                projectConfig.targetHorizonOsSdkVersion.ToString());
+        }
     }
 
 
@@ -665,6 +916,7 @@ public class OVRManifestPreprocessor
             "com.oculus.vr.focusaware",
             OVRDeviceSelector.isTargetDeviceQuestFamily,
             modifyIfFound,
+            prefix: "",
             "value", "true");
 
         // Add VR intent filter tag in the manifest
@@ -690,7 +942,6 @@ public class OVRManifestPreprocessor
                 else
                     targetDeviceValue += "|quest";
             }
-
             if (OVRDeviceSelector.isTargetDeviceQuest2)
             {
                 if (string.IsNullOrEmpty(targetDeviceValue))
@@ -698,7 +949,6 @@ public class OVRManifestPreprocessor
                 else
                     targetDeviceValue += "|quest2";
             }
-
             if (OVRDeviceSelector.isTargetDeviceQuestPro)
             {
                 if (string.IsNullOrEmpty(targetDeviceValue))
@@ -709,9 +959,16 @@ public class OVRManifestPreprocessor
             if (OVRDeviceSelector.isTargetDeviceQuest3)
             {
                 if (string.IsNullOrEmpty(targetDeviceValue))
-                    targetDeviceValue = "eureka";
+                    targetDeviceValue = "quest3";
                 else
-                    targetDeviceValue += "|eureka";
+                    targetDeviceValue += "|quest3";
+            }
+            if (OVRDeviceSelector.isTargetDeviceQuest3S)
+            {
+                if (string.IsNullOrEmpty(targetDeviceValue))
+                    targetDeviceValue = "quest3s";
+                else
+                    targetDeviceValue += "|quest3s";
             }
             if (string.IsNullOrEmpty(targetDeviceValue))
             {
@@ -725,6 +982,7 @@ public class OVRManifestPreprocessor
                 "com.oculus.supportedDevices",
                 true,
                 modifyIfFound,
+                prefix: "",
                 "value", targetDeviceValue);
 
 #if XR_MGMT_4_4_0_OR_NEWER && USING_XR_SDK_OPENXR

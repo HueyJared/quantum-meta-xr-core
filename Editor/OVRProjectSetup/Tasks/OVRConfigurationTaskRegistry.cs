@@ -21,6 +21,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Oculus.VR.Editor.OVRProjectSetup;
 using UnityEditor;
 using UnityEngine;
 
@@ -112,20 +113,22 @@ internal class OVRConfigurationTaskRegistry
         _tasks.Clear();
     }
 
-    internal IEnumerable<OVRConfigurationTask> GetTasks(BuildTargetGroup buildTargetGroup, bool refresh)
+    internal IEnumerable<OVRConfigurationTask> GetValidTasks(BuildTargetGroup buildTargetGroup)
     {
-        if (refresh)
+        return GetTasks(buildTargetGroup).Where(task => task.Valid.GetValue(buildTargetGroup));
+    }
+
+    internal IEnumerable<OVRConfigurationTask> GetTasks(BuildTargetGroup buildTargetGroup)
+    {
+        if (OVRProjectConfig.CachedProjectConfig == null)
         {
-            foreach (var task in Tasks)
-            {
-                task.InvalidateCache(buildTargetGroup);
-            }
+            // OVRProjectConfig failed to load, don't run UPST
+            return Enumerable.Empty<OVRConfigurationTask>();
         }
 
         return Tasks.Where
         (
-            task => (task.Platform == BuildTargetGroup.Unknown || task.Platform == buildTargetGroup)
-                    && task.Valid.GetValue(buildTargetGroup)
+            task => (task.Platform == BuildTargetGroup.Unknown || task.Platform == buildTargetGroup) && !UPSTContentManager.IsTaskDisabled(task)
         );
     }
 }

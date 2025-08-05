@@ -25,22 +25,28 @@ using UnityEditor;
 using UnityEngine;
 using UnityEngine.Assertions;
 using System.Linq;
+using Meta.XR.Editor.Id;
 using static Meta.XR.BuildingBlocks.Editor.VariantAttribute;
 
 namespace Meta.XR.BuildingBlocks.Editor
 {
     public class InstallationRoutine : ScriptableObject, IIdentified
     {
+        internal virtual IReadOnlyCollection<InstallationStepInfo> GetInstallationSteps(VariantsSelection selection)
+        {
+            if (!UsesPrefab) return Array.Empty<InstallationStepInfo>();
+
+            return new List<InstallationStepInfo>
+            {
+                new(Prefab, "Instantiates a {0} prefab."),
+                new(null, $"Renames the instantiated prefab to <b>{Utils.BlockPublicTag} {TargetBlockData.BlockName}</b>.")
+            };
+        }
+
         internal static readonly CachedIdDictionary<InstallationRoutine> Registry = new();
 
         [SerializeField, OVRReadOnly] internal string id = Guid.NewGuid().ToString();
         public string Id => id;
-
-        [SerializeField] internal string routineName;
-        public string RoutineName => routineName;
-
-        [SerializeField] internal string description;
-        public string Description => description;
 
         [SerializeField] internal string targetBlockDataId;
         public string TargetBlockDataId => targetBlockDataId;
@@ -53,15 +59,36 @@ namespace Meta.XR.BuildingBlocks.Editor
         [SerializeField] internal GameObject prefab;
         protected GameObject Prefab => prefab;
 
-        [SerializeField] private List<string> packageDependencies;
+        [SerializeField] internal List<string> packageDependencies;
         public IEnumerable<string> PackageDependencies => packageDependencies;
+        [SerializeField] internal int selectedGuidedSetupIndex;
+        [SerializeField] internal string guidedSetupName;
 
-        internal virtual IEnumerable<string> ComputePackageDependencies(VariantsSelection variantSelection) =>
-            PackageDependencies;
+        internal virtual IEnumerable<OVRConfigurationTask> GetAssociatedRules(BuildingBlock block)
+            => Enumerable.Empty<OVRConfigurationTask>();
+
+        internal HashSet<string> ComputePackageDependencies(VariantsSelection variantSelection)
+        {
+            var dependencies = packageDependencies == null || packageDependencies.Count == 0 ? new HashSet<string>() :
+                packageDependencies.ToHashSet();
+            foreach (var dependentBlock in ComputeOptionalDependencies())
+            {
+                if (dependentBlock is InterfaceBlockData data)
+                {
+                    InterfaceBlockData.ComputePackageDependencies(data, variantSelection, dependencies);
+                }
+            }
+            return dependencies;
+        }
+
+
+        internal virtual IEnumerable<BlockData> ComputeOptionalDependencies()
+            => Enumerable.Empty<BlockData>();
 
         private IReadOnlyList<VariantHandle> _definitionVariants;
         internal IEnumerable<VariantHandle> DefinitionVariants =>
             _definitionVariants ??= VariantHandle.FetchVariants(this, VariantBehavior.Definition);
+        internal IEnumerable<VariantHandle> ValidDefinitionVariants => DefinitionVariants.Where(handle => handle.Condition());
 
         private IReadOnlyList<VariantHandle> _parameterVariants;
         internal IEnumerable<VariantHandle> ParameterVariants =>
@@ -72,12 +99,15 @@ namespace Meta.XR.BuildingBlocks.Editor
             _constants ??= VariantHandle.FetchVariants(this, VariantBehavior.Constant);
 
         /// <summary>
-        /// Whether of not this Installation Routine has the same values for all variants passed as parameter
+        /// Whether or not this Installation Routine has the same values for all variants passed
         /// </summary>
-        internal bool Fits(IReadOnlyList<VariantHandle> variants)
-            => variants.Where(variant => variant.Attribute.Behavior == VariantBehavior.Definition)
-                .Where(variant => DefinitionVariants.Any(variant.Matches)).All(variant => DefinitionVariants.Any(variant.Fits))
-               && DefinitionVariants.All(definitionVariant => variants.Any(definitionVariant.Fits));
+        internal bool Fits(IReadOnlyList<VariantHandle> variants) =>
+            variants.Where(variant => variant.Attribute.Behavior == VariantBehavior.Definition) // take all definition variants
+                .Where(variant => DefinitionVariants.Any(variant.Matches)) // variants that matches the definition variant of this routine
+                .All(variant => DefinitionVariants.Any(variant.Fits)) // check if all definition variants fits each other
+            && DefinitionVariants
+                .Where(definitionVariant => variants.Any(definitionVariant.Matches)) // relevant definition variant from this installation routine
+                .All(definitionVariant => variants.Any(definitionVariant.Fits)); // all relevant Fits
 
         internal bool FitsParameters(IReadOnlyList<VariantHandle> variants) => ParameterVariants.All(parameterVariant => !parameterVariant.Condition() || variants.Any(parameterVariant.Fits));
 
@@ -112,9 +142,13 @@ namespace Meta.XR.BuildingBlocks.Editor
             return new List<GameObject> { instance };
         }
 
-        public virtual Task<List<GameObject>> InstallAsync(BlockData block, GameObject selectedGameObject)
+        public async virtual Task<List<GameObject>> InstallAsync(BlockData block, GameObject selectedGameObject)
         {
-            return Task.FromResult(Install(block, selectedGameObject));
+            foreach (var blockData in ComputeOptionalDependencies())
+            {
+                await blockData.InstallWithDependencies();
+            }
+            return await Task.FromResult(Install(block, selectedGameObject));
         }
 
     }

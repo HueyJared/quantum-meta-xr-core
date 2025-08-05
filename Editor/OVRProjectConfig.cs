@@ -25,6 +25,8 @@ using System.IO;
 using System;
 using Oculus.VR.Editor;
 using UnityEngine.Serialization;
+using System.Linq;
+
 
 [System.Serializable]
 #if UNITY_EDITOR
@@ -32,13 +34,15 @@ using UnityEngine.Serialization;
 #endif
 public class OVRProjectConfig : ScriptableObject, ISerializationCallbackReceiver
 {
+    // Consider targetDeviceTypes when modifying
     public enum DeviceType
     {
         //GearVrOrGo = 0, // DEPRECATED
         Quest = 1,
         Quest2 = 2,
         QuestPro = 3,
-        Quest3 = 4
+        Quest3 = 4,
+        Quest3S = 5,
     }
 
     public enum HandTrackingSupport
@@ -95,8 +99,15 @@ public class OVRProjectConfig : ScriptableObject, ISerializationCallbackReceiver
         Required = 2
     }
 
-    public List<DeviceType> targetDeviceTypes = new List<DeviceType>
-        { DeviceType.Quest, DeviceType.Quest2, DeviceType.QuestPro };
+    public static readonly int minSdkVersion = 68;
+    public static readonly int[] skippedSdkVersions = { 70, 73, 75 };
+    public static int currentSdkVersion = OVRPlugin.wrapperVersion.Minor - 32;
+    public static int[] horizonOsSdkVersions = Enumerable.Range(minSdkVersion, currentSdkVersion - minSdkVersion + 1)
+    .Except(skippedSdkVersions)
+    .ToArray();
+
+    public List<DeviceType> targetDeviceTypes = new()
+        { DeviceType.Quest, DeviceType.Quest2, DeviceType.QuestPro, DeviceType.Quest3, DeviceType.Quest3S };
 
     public bool allowOptional3DofHeadTracking = false;
     public HandTrackingSupport handTrackingSupport = HandTrackingSupport.ControllersOnly;
@@ -113,16 +124,22 @@ public class OVRProjectConfig : ScriptableObject, ISerializationCallbackReceiver
     public FeatureSupport faceTrackingSupport = FeatureSupport.None;
     public FeatureSupport eyeTrackingSupport = FeatureSupport.None;
     public FeatureSupport virtualKeyboardSupport = FeatureSupport.None;
+    public FeatureSupport colocationSessionSupport = FeatureSupport.None;
     public FeatureSupport sceneSupport = FeatureSupport.None;
-
+    public FeatureSupport boundaryVisibilitySupport = FeatureSupport.None;
 
     public bool disableBackups = true;
     public bool enableNSCConfig = true;
     public string securityXmlPath;
+    public bool horizonOsSdkEnabled = false;
+    public int minHorizonOsSdkVersion = minSdkVersion;
+    public int targetHorizonOsSdkVersion = currentSdkVersion;
 
     public bool skipUnneededShaders = false;
 
     public bool enableIL2CPPLTO = false;
+
+    public bool removeGradleManifest = true;
 
     [System.Obsolete("Focus awareness is now required. The option will be deprecated.", false)]
     public bool focusAware = true;
@@ -176,24 +193,17 @@ public class OVRProjectConfig : ScriptableObject, ISerializationCallbackReceiver
     [SerializeField]
     internal SystemLoadingScreenBackground _systemLoadingScreenBackground = SystemLoadingScreenBackground.Black;
 
-    // Store the checksum of native plugins to compare and prompt for editor restarts when changed
-    [SerializeField]
-    internal string ovrPluginMd5Win64 = null;
-
-    [SerializeField]
-    internal string ovrPluginMd5Android = null;
 
     //public const string OculusProjectConfigAssetPath = "Assets/Oculus/OculusProjectConfig.asset";
 
     private static OVRProjectConfig _cachedProjectConfig;
-
     public static OVRProjectConfig CachedProjectConfig
     {
         get
         {
             if (_cachedProjectConfig == null)
             {
-                GetProjectConfig();
+                _cachedProjectConfig = GetOrCreateProjectConfig();
             }
 
             return _cachedProjectConfig;
@@ -210,20 +220,14 @@ public class OVRProjectConfig : ScriptableObject, ISerializationCallbackReceiver
     static void Update()
     {
         // Initialize the asset if it doesn't exist
-        GetProjectConfig();
+        GetOrCreateProjectConfig();
         // Stop running Update
         EditorApplication.update -= Update;
     }
 
     internal static string ComputeOculusProjectAssetPath(string assetName)
     {
-        var so = ScriptableObject.CreateInstance(typeof(OVRPluginInfo));
-        var script = MonoScript.FromScriptableObject(so);
-        string assetPath = AssetDatabase.GetAssetPath(script);
-        string editorDir = Directory.GetParent(assetPath).FullName;
-        string ovrDir = Directory.GetParent(editorDir).FullName;
-        string oculusDir = Directory.GetParent(ovrDir).FullName;
-
+        string oculusDir;
         if (OVRPluginInfo.IsInsidePackageDistribution())
         {
             oculusDir = Path.GetFullPath(Path.Combine(Application.dataPath, "Oculus"));
@@ -231,6 +235,15 @@ public class OVRProjectConfig : ScriptableObject, ISerializationCallbackReceiver
             {
                 Directory.CreateDirectory(oculusDir);
             }
+        }
+        else
+        {
+            var so = ScriptableObject.CreateInstance(typeof(OVRPluginInfo));
+            var script = MonoScript.FromScriptableObject(so);
+            string assetPath = AssetDatabase.GetAssetPath(script);
+            string editorDir = Directory.GetParent(assetPath).FullName;
+            string ovrDir = Directory.GetParent(editorDir).FullName;
+            oculusDir = Directory.GetParent(ovrDir).FullName;
         }
 
         string configAssetPath = Path.GetFullPath(Path.Combine(oculusDir, assetName));
@@ -246,7 +259,7 @@ public class OVRProjectConfig : ScriptableObject, ISerializationCallbackReceiver
         return ComputeOculusProjectAssetPath("OculusProjectConfig.asset");
     }
 
-    public static OVRProjectConfig GetProjectConfig(bool create = true)
+    private static OVRProjectConfig GetOrCreateProjectConfig()
     {
         OVRProjectConfig projectConfig = null;
         string oculusProjectConfigAssetPath = ComputeOculusProjectConfigAssetPath();
@@ -262,48 +275,56 @@ public class OVRProjectConfig : ScriptableObject, ISerializationCallbackReceiver
                 e.Message);
         }
 
-        if (projectConfig == null && !create)
-        {
-            _cachedProjectConfig = null;
-            return null;
-        }
-
         // Initialize the asset only if a build is not currently running.
         if (projectConfig == null && !BuildPipeline.isBuildingPlayer)
         {
-            Debug.LogFormat("Creating ProjectConfig at path {0}", oculusProjectConfigAssetPath);
-            projectConfig = ScriptableObject.CreateInstance<OVRProjectConfig>();
-            projectConfig.targetDeviceTypes = new List<DeviceType>();
-            projectConfig.targetDeviceTypes.Add(DeviceType.Quest);
-            projectConfig.targetDeviceTypes.Add(DeviceType.Quest2);
-            projectConfig.targetDeviceTypes.Add(DeviceType.QuestPro);
-            projectConfig.allowOptional3DofHeadTracking = false;
-            projectConfig.handTrackingSupport = HandTrackingSupport.ControllersOnly;
-            projectConfig.handTrackingFrequency = HandTrackingFrequency.LOW;
-            projectConfig.handTrackingVersion = HandTrackingVersion.Default;
-            projectConfig.anchorSupport = AnchorSupport.Disabled;
-            projectConfig.sharedAnchorSupport = FeatureSupport.None;
-            projectConfig.trackedKeyboardSupport = TrackedKeyboardSupport.None;
-            projectConfig.renderModelSupport = RenderModelSupport.Disabled;
-            projectConfig.bodyTrackingSupport = FeatureSupport.None;
-            projectConfig.faceTrackingSupport = FeatureSupport.None;
-            projectConfig.eyeTrackingSupport = FeatureSupport.None;
-            projectConfig.virtualKeyboardSupport = FeatureSupport.None;
-            projectConfig.sceneSupport = FeatureSupport.None;
-            projectConfig.disableBackups = true;
-            projectConfig.enableNSCConfig = true;
-            projectConfig.skipUnneededShaders = false;
-            projectConfig.requiresSystemKeyboard = false;
-            projectConfig.experimentalFeaturesEnabled = false;
-            projectConfig.insightPassthroughSupport = FeatureSupport.None;
-            AssetDatabase.CreateAsset(projectConfig, oculusProjectConfigAssetPath);
+            if (File.Exists(Path.GetFullPath(oculusProjectConfigAssetPath)))
+            {
+                Debug.LogError("OVRProjectConfig exists but could not be loaded. Config values may not be available until restart.");
+            }
+            else
+            {
+                Debug.LogFormat("Creating ProjectConfig at path {0}", oculusProjectConfigAssetPath);
+                projectConfig = ScriptableObject.CreateInstance<OVRProjectConfig>();
+                projectConfig.targetDeviceTypes = new List<DeviceType>();
+                projectConfig.targetDeviceTypes.Add(DeviceType.Quest);
+                projectConfig.targetDeviceTypes.Add(DeviceType.Quest2);
+                projectConfig.targetDeviceTypes.Add(DeviceType.QuestPro);
+                projectConfig.targetDeviceTypes.Add(DeviceType.Quest3);
+                projectConfig.targetDeviceTypes.Add(DeviceType.Quest3S);
+                projectConfig.allowOptional3DofHeadTracking = false;
+                projectConfig.handTrackingSupport = HandTrackingSupport.ControllersOnly;
+                projectConfig.handTrackingFrequency = HandTrackingFrequency.LOW;
+                projectConfig.handTrackingVersion = HandTrackingVersion.Default;
+                projectConfig.anchorSupport = AnchorSupport.Disabled;
+                projectConfig.sharedAnchorSupport = FeatureSupport.None;
+                projectConfig.trackedKeyboardSupport = TrackedKeyboardSupport.None;
+                projectConfig.renderModelSupport = RenderModelSupport.Disabled;
+                projectConfig.bodyTrackingSupport = FeatureSupport.None;
+                projectConfig.faceTrackingSupport = FeatureSupport.None;
+                projectConfig.eyeTrackingSupport = FeatureSupport.None;
+                projectConfig.virtualKeyboardSupport = FeatureSupport.None;
+                projectConfig.colocationSessionSupport = FeatureSupport.None;
+                projectConfig.sceneSupport = FeatureSupport.None;
+                projectConfig.boundaryVisibilitySupport = FeatureSupport.None;
+                projectConfig.disableBackups = true;
+                projectConfig.enableNSCConfig = true;
+                projectConfig.skipUnneededShaders = false;
+                projectConfig.requiresSystemKeyboard = false;
+                projectConfig.experimentalFeaturesEnabled = false;
+                projectConfig.insightPassthroughSupport = FeatureSupport.None;
+                projectConfig.horizonOsSdkEnabled = false;
+                projectConfig.minHorizonOsSdkVersion = horizonOsSdkVersions[0];
+                projectConfig.targetHorizonOsSdkVersion = horizonOsSdkVersions[horizonOsSdkVersions.Length - 1];
+                AssetDatabase.CreateAsset(projectConfig, oculusProjectConfigAssetPath);
+            }
         }
 
         if (projectConfig == null)
         {
-            _cachedProjectConfig = null;
             return null;
         }
+
 
         // Force migration to Quest device if still on legacy GearVR/Go device type
         if (projectConfig.targetDeviceTypes.Contains((DeviceType)0)) // deprecated GearVR/Go device
@@ -323,9 +344,18 @@ public class OVRProjectConfig : ScriptableObject, ISerializationCallbackReceiver
             {
                 projectConfig.targetDeviceTypes.Add(DeviceType.QuestPro);
             }
+
+            if (!projectConfig.targetDeviceTypes.Contains(DeviceType.Quest3))
+            {
+                projectConfig.targetDeviceTypes.Add(DeviceType.Quest3);
+            }
+
+            if (!projectConfig.targetDeviceTypes.Contains(DeviceType.Quest3S))
+            {
+                projectConfig.targetDeviceTypes.Add(DeviceType.Quest3S);
+            }
         }
 
-        _cachedProjectConfig = projectConfig;
         return projectConfig;
     }
 

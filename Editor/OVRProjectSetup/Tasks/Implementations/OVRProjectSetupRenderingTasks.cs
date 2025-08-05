@@ -20,6 +20,8 @@
 
 using System;
 using System.Linq;
+using Meta.XR.Editor.Callbacks;
+using Meta.XR.Editor.Utils;
 using UnityEditor;
 using UnityEditor.Rendering;
 using UnityEngine;
@@ -35,18 +37,6 @@ using UnityEngine.XR.OpenXR;
 [InitializeOnLoad]
 internal static class OVRProjectSetupRenderingTasks
 {
-#if USING_XR_SDK_OCULUS
-    private static Unity.XR.Oculus.OculusSettings OculusSettings
-    {
-        get
-        {
-            UnityEditor.EditorBuildSettings.TryGetConfigObject<Unity.XR.Oculus.OculusSettings>(
-                "Unity.XR.Oculus.Settings", out var settings);
-            return settings;
-        }
-    }
-#endif
-
 #if USING_URP && UNITY_2022_2_OR_NEWER
     // Call action for all UniversalRendererData being used, return true if all the return value of action is true
     private static bool ForEachRendererData(Func<UniversalRendererData, bool> action)
@@ -88,7 +78,7 @@ internal static class OVRProjectSetupRenderingTasks
     }
 #endif
 
-    private static GraphicsDeviceType[] GetGraphicsAPIs(BuildTargetGroup buildTargetGroup)
+    internal static GraphicsDeviceType[] GetGraphicsAPIs(BuildTargetGroup buildTargetGroup)
     {
         var buildTarget = buildTargetGroup.GetBuildTarget();
         if (PlayerSettings.GetUseDefaultGraphicsAPIs(buildTarget))
@@ -102,56 +92,41 @@ internal static class OVRProjectSetupRenderingTasks
 
     static OVRProjectSetupRenderingTasks()
     {
+        InitializeOnLoad.Register(AddTasks);
+    }
+
+    static void AddTasks()
+    {
         const OVRProjectSetup.TaskGroup targetGroup = OVRProjectSetup.TaskGroup.Rendering;
 
         //[Required] Set the color space to linear
         OVRProjectSetup.AddTask(
-            conditionalLevel: buildTargetGroup =>
-                OVRProjectSetupUtils.IsPackageInstalled(OVRProjectSetupXRTasks.UnityXRPackage)
+            conditionalLevel: _ =>
+                PackageList.IsPackageInstalled(OVRProjectSetupXRTasks.UnityXRPackage)
                     ? OVRProjectSetup.TaskLevel.Required
                     : OVRProjectSetup.TaskLevel.Recommended,
             group: targetGroup,
-            isDone: buildTargetGroup => PlayerSettings.colorSpace == ColorSpace.Linear,
+            isDone: _ => PlayerSettings.colorSpace == ColorSpace.Linear,
             message: "Color Space is required to be Linear",
-            fix: buildTargetGroup => PlayerSettings.colorSpace = ColorSpace.Linear,
+            fix: _ => PlayerSettings.colorSpace = ColorSpace.Linear,
             fixMessage: "PlayerSettings.colorSpace = ColorSpace.Linear"
         );
 
-
-#if USING_XR_SDK_OCULUS && OCULUS_XR_EYE_TRACKED_FOVEATED_RENDERING && UNITY_2021_3_OR_NEWER
-        //[Required] Use Vulkan and IL2CPP/ARM64 when using ETFR
+#if UNITY_GRAPHICS_JOB_FIX
+        //[Required] Enable Graphics Jobs
         OVRProjectSetup.AddTask(
-            level: OVRProjectSetup.TaskLevel.Required,
-            group: targetGroup,
-            isDone: buildTargetGroup =>
-            {
-                var useIL2CPP = PlayerSettings.GetScriptingBackend(buildTargetGroup) == ScriptingImplementation.IL2CPP;
-                var useARM64 = PlayerSettings.Android.targetArchitectures == AndroidArchitecture.ARM64;
-                var useVK = GetGraphicsAPIs(buildTargetGroup).Any(item => item == GraphicsDeviceType.Vulkan);
-                return useVK && useARM64 && useIL2CPP;
-            },
-            message: "Need to use Vulkan for Graphics APIs, IL2CPP for scripting backend, and ARM64 for target architectures when using eye-tracked foveated rendering",
-            fix: buildTargetGroup =>
-            {
-                var buildTarget = buildTargetGroup.GetBuildTarget();
-                PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
-                PlayerSettings.SetScriptingBackend(buildTargetGroup, ScriptingImplementation.IL2CPP);
-                PlayerSettings.SetGraphicsAPIs(buildTarget, new[] { GraphicsDeviceType.Vulkan });
-            },
-            fixMessage: "Set target architectures to ARM64, scripting backend to IL2CPP, and Graphics APIs to Vulkan for this build.",
-            conditionalValidity: buildTargetGroup => OculusSettings?.FoveatedRenderingMethod == Unity.XR.Oculus.OculusSettings.FoveationMethod.EyeTrackedFoveatedRendering
-        );
+                    level: OVRProjectSetup.TaskLevel.Recommended,
+                    group: targetGroup,
+                    isDone: _ => PlayerSettings.graphicsJobs,
+                    message: "Enable Legacy Graphics Jobs. This can help performance if your application is main thread bound.",
+                    fix: _ =>
+                    {
+                        PlayerSettings.graphicsJobs = true;
+                        PlayerSettings.graphicsJobMode = GraphicsJobMode.Legacy;
+                    },
+                    fixMessage: "PlayerSettings.graphicsJobs = true, PlayerSettings.graphicsJobMode = GraphicsJobMode.Legacy"
+                );
 #endif
-
-        //[Required] Disable Graphics Jobs
-        OVRProjectSetup.AddTask(
-            level: OVRProjectSetup.TaskLevel.Recommended,
-            group: targetGroup,
-            isDone: buildTargetGroup => !PlayerSettings.graphicsJobs,
-            message: "Disable Graphics Jobs",
-            fix: buildTargetGroup => PlayerSettings.graphicsJobs = false,
-            fixMessage: "PlayerSettings.graphicsJobs = false"
-        );
 
         //[Recommended] Set the Graphics API order for Android
         OVRProjectSetup.AddTask(
@@ -170,6 +145,8 @@ internal static class OVRProjectSetupRenderingTasks
             },
             fixMessage: "Set Graphics APIs for this build target to Vulkan"
         );
+
+#if !UNITY_EDITOR_OSX && !UNITY_EDITOR_LINUX
         //[Required] Set the Graphics API order for Windows
         OVRProjectSetup.AddTask(
             level: OVRProjectSetup.TaskLevel.Required,
@@ -187,6 +164,7 @@ internal static class OVRProjectSetupRenderingTasks
             },
             fixMessage: "Set Graphics APIs for this build target to Direct3D11"
         );
+#endif
 
         //[Recommended] Enable Multithreaded Rendering
         OVRProjectSetup.AddTask(
@@ -194,14 +172,18 @@ internal static class OVRProjectSetupRenderingTasks
             group: targetGroup,
             isDone: buildTargetGroup => PlayerSettings.MTRendering &&
                                         (buildTargetGroup != BuildTargetGroup.Android
+#pragma warning disable CS0618 // Type or member is obsolete
                                          || PlayerSettings.GetMobileMTRendering(buildTargetGroup)),
+#pragma warning restore CS0618 // Type or member is obsolete
             message: "Enable Multithreaded Rendering",
             fix: buildTargetGroup =>
             {
                 PlayerSettings.MTRendering = true;
                 if (buildTargetGroup == BuildTargetGroup.Android)
                 {
+#pragma warning disable CS0618 // Type or member is obsolete
                     PlayerSettings.SetMobileMTRendering(buildTargetGroup, true);
+#pragma warning restore CS0618 // Type or member is obsolete
                 }
             },
             conditionalFixMessage: buildTargetGroup =>
@@ -210,56 +192,14 @@ internal static class OVRProjectSetupRenderingTasks
                     : "PlayerSettings.MTRendering = true"
         );
 
-#if USING_XR_SDK_OCULUS
-        //[Recommended] Select Low Overhead Mode
-        OVRProjectSetup.AddTask(
-            level: OVRProjectSetup.TaskLevel.Recommended,
-            conditionalValidity: buildTargetGroup =>
-                GetGraphicsAPIs(buildTargetGroup).Contains(GraphicsDeviceType.OpenGLES3),
-            group: targetGroup,
-            platform: BuildTargetGroup.Android,
-            isDone: buildTargetGroup => OculusSettings?.LowOverheadMode ?? true,
-            message: "Use Low Overhead Mode",
-            fix: buildTargetGroup =>
-            {
-                var setting = OculusSettings;
-                if (setting != null)
-                {
-                    setting.LowOverheadMode = true;
-                    EditorUtility.SetDirty(setting);
-                }
-            },
-            fixMessage: "OculusSettings.LowOverheadMode = true"
-        );
-
-        //[Recommended] Enable Dash Support
-        OVRProjectSetup.AddTask(
-            level: OVRProjectSetup.TaskLevel.Recommended,
-            group: targetGroup,
-            platform: BuildTargetGroup.Standalone,
-            isDone: buildTargetGroup => OculusSettings?.DashSupport ?? true,
-            message: "Enable Dash Support",
-            fix: buildTargetGroup =>
-            {
-                var setting = OculusSettings;
-                if (setting != null)
-                {
-                    setting.DashSupport = true;
-                    EditorUtility.SetDirty(setting);
-                }
-            },
-            fixMessage: "OculusSettings.DashSupport = true"
-        );
-#endif
-
         //[Recommended] Set the Display Buffer Format to 32 bit
         OVRProjectSetup.AddTask(
             level: OVRProjectSetup.TaskLevel.Recommended,
             group: targetGroup,
-            isDone: buildTargetGroup =>
+            isDone: _ =>
                 PlayerSettings.use32BitDisplayBuffer,
             message: "Use 32Bit Display Buffer",
-            fix: buildTargetGroup => PlayerSettings.use32BitDisplayBuffer = true,
+            fix: _ => PlayerSettings.use32BitDisplayBuffer = true,
             fixMessage: "PlayerSettings.use32BitDisplayBuffer = true"
         );
 
@@ -282,98 +222,14 @@ internal static class OVRProjectSetupRenderingTasks
             fixMessage: "renderingTier.renderingPath = RenderingPath.Forward"
         );
 
-        //[Recommended] Set the Stereo Rendering to Instancing
+        // [Recommended] Set the Stereo Rendering to Instancing
         OVRProjectSetup.AddTask(
             level: OVRProjectSetup.TaskLevel.Recommended,
             group: targetGroup,
-            isDone: buildTargetGroup =>
-            {
-#if USING_XR_SDK_OCULUS
-                if (OculusSettings != null)
-                {
-                    return OculusSettings.m_StereoRenderingModeAndroid ==
-                        Unity.XR.Oculus.OculusSettings.StereoRenderingModeAndroid.Multiview &&
-                        OculusSettings.m_StereoRenderingModeDesktop ==
-                        Unity.XR.Oculus.OculusSettings.StereoRenderingModeDesktop.SinglePassInstanced &&
-                        PlayerSettings.stereoRenderingPath == StereoRenderingPath.Instancing;
-                }
-#endif
-                return PlayerSettings.stereoRenderingPath == StereoRenderingPath.Instancing;
-            },
+            isDone: _ => PlayerSettings.stereoRenderingPath == StereoRenderingPath.Instancing,
             message: "Use Stereo Rendering Instancing",
-            fix: buildTargetGroup =>
-            {
-                PlayerSettings.stereoRenderingPath = StereoRenderingPath.Instancing;
-#if USING_XR_SDK_OCULUS
-                if (OculusSettings != null)
-                {
-                    OculusSettings.m_StereoRenderingModeAndroid =
-                        Unity.XR.Oculus.OculusSettings.StereoRenderingModeAndroid.Multiview;
-                    OculusSettings.m_StereoRenderingModeDesktop =
-                        Unity.XR.Oculus.OculusSettings.StereoRenderingModeDesktop.SinglePassInstanced;
-                }
-#endif
-            },
+            fix: _ => PlayerSettings.stereoRenderingPath = StereoRenderingPath.Instancing,
             fixMessage: "PlayerSettings.stereoRenderingPath = StereoRenderingPath.Instancing"
-#if USING_XR_SDK_OCULUS
-                + ", OculusSettings.m_StereoRenderingModeAndroid = Multiview"
-                + ", OculusSettings.m_StereoRenderingModeDesktop = Single Pass Instanced"
-#endif
-        );
-
-        //[Recommended] Enable Subsampled Layout
-        OVRProjectSetup.AddTask(
-            level: OVRProjectSetup.TaskLevel.Recommended,
-            platform: BuildTargetGroup.Android,
-            group: targetGroup,
-            isDone: buildTargetGroup =>
-            {
-                var useVK = GetGraphicsAPIs(buildTargetGroup).Any(item => item == GraphicsDeviceType.Vulkan);
-                if (!useVK)
-                    return true;
-
-#if USING_XR_SDK_OCULUS
-                if (OculusSettings != null)
-                {
-                    return OculusSettings.SubsampledLayout;
-                }
-#elif USING_XR_SDK_OPENXR
-                var settings = OpenXRSettings.GetSettingsForBuildTargetGroup(BuildTargetGroup.Android);
-                if (settings)
-                {
-                    var ext = settings.GetFeature<Meta.XR.MetaXRSubsampledLayout>();
-                    if (ext)
-                        return ext.enabled;
-                }
-#endif
-                return true;
-            },
-            message: "Subsampled Layout should be enabled to improve GPU performance when foveation is enabled.",
-            fix: buildTargetGroup =>
-            {
-#if USING_XR_SDK_OCULUS
-                if (OculusSettings != null)
-                {
-                    OculusSettings.SubsampledLayout = true;
-                }
-#elif USING_XR_SDK_OPENXR
-                var settings = OpenXRSettings.GetSettingsForBuildTargetGroup(BuildTargetGroup.Android);
-                if (settings)
-                {
-                    var ext = settings.GetFeature<Meta.XR.MetaXRSubsampledLayout>();
-                    if (ext)
-                        ext.enabled = true;
-                }
-#endif
-                return;
-            },
-#if USING_XR_SDK_OCULUS
-            fixMessage: "OculusSettings.SubsampledLayout = true"
-#elif USING_XR_SDK_OPENXR
-            fixMessage: "OpenXRSettings.Instance.GetFeature<MetaXRSubsampledLayout>.enabled = true"
-#else
-            fixMessage: ""
-#endif
         );
 
 #if USING_URP && UNITY_2022_2_OR_NEWER
@@ -381,10 +237,10 @@ internal static class OVRProjectSetupRenderingTasks
         OVRProjectSetup.AddTask(
             level: OVRProjectSetup.TaskLevel.Recommended,
             group: targetGroup,
-            isDone: buildTargetGroup =>
+            isDone: _ =>
                 ForEachRendererData(rd => { return rd.intermediateTextureMode == IntermediateTextureMode.Auto; }),
             message: "Setting the Intermediate Texture Mode to \"Always\" might have a performance impact, it is recommended to use \"Auto\"",
-            fix: buildTargetGroup =>
+            fix: _ =>
                 ForEachRendererData(rd => { rd.intermediateTextureMode = IntermediateTextureMode.Auto; return true; }),
             fixMessage: "Set Intermediate Texture Mode to \"Auto\""
         );
@@ -393,7 +249,7 @@ internal static class OVRProjectSetupRenderingTasks
         OVRProjectSetup.AddTask(
             level: OVRProjectSetup.TaskLevel.Recommended,
             group: targetGroup,
-            isDone: buildTargetGroup =>
+            isDone: _ =>
                 ForEachRendererData(rd =>
                 {
                     return rd.rendererFeatures.Count == 0
@@ -401,14 +257,14 @@ internal static class OVRProjectSetupRenderingTasks
                             feature => feature != null && (feature.isActive && feature.GetType().Name == "ScreenSpaceAmbientOcclusion"));
                 }),
             message: "SSAO will have some performace impact, it is recommended to disable SSAO",
-            fix: buildTargetGroup =>
+            fix: _ =>
                 ForEachRendererData(rd =>
                 {
                     rd.rendererFeatures.ForEach(feature =>
-                        {
-                            if (feature != null && feature.GetType().Name == "ScreenSpaceAmbientOcclusion")
-                                feature.SetActive(false);
-                        }
+                    {
+                        if (feature != null && feature.GetType().Name == "ScreenSpaceAmbientOcclusion")
+                            feature.SetActive(false);
+                    }
                     );
                     return true;
                 }),
@@ -420,13 +276,13 @@ internal static class OVRProjectSetupRenderingTasks
         OVRProjectSetup.AddTask(
             level: OVRProjectSetup.TaskLevel.Optional,
             group: targetGroup,
-            isDone: buildTargetGroup =>
+            isDone: _ =>
             {
                 return LightmapSettings.lightmaps.Length == 0 ||
                        LightmapSettings.lightmapsMode == LightmapsMode.NonDirectional;
             },
             message: "Use Non-Directional lightmaps",
-            fix: buildTargetGroup => LightmapSettings.lightmapsMode = LightmapsMode.NonDirectional,
+            fix: _ => LightmapSettings.lightmapsMode = LightmapsMode.NonDirectional,
             fixMessage: "LightmapSettings.lightmapsMode = LightmapsMode.NonDirectional"
         );
 
@@ -434,9 +290,9 @@ internal static class OVRProjectSetupRenderingTasks
         OVRProjectSetup.AddTask(
             level: OVRProjectSetup.TaskLevel.Optional,
             group: targetGroup,
-            isDone: buildTargetGroup => !Lightmapping.realtimeGI,
+            isDone: _ => !Lightmapping.realtimeGI,
             message: "Disable Realtime Global Illumination",
-            fix: buildTargetGroup => Lightmapping.realtimeGI = false,
+            fix: _ => Lightmapping.realtimeGI = false,
             fixMessage: "Lightmapping.realtimeGI = false"
         );
 
@@ -445,41 +301,257 @@ internal static class OVRProjectSetupRenderingTasks
             level: OVRProjectSetup.TaskLevel.Optional,
             platform: BuildTargetGroup.Android,
             group: targetGroup,
-            isDone: buildTargetGroup => PlayerSettings.gpuSkinning,
+            isDone: _ => PlayerSettings.gpuSkinning,
             message: "Consider using GPU Skinning if your application is CPU bound",
-            fix: buildTargetGroup => PlayerSettings.gpuSkinning = true,
+            fix: _ => PlayerSettings.gpuSkinning = true,
             fixMessage: "PlayerSettings.gpuSkinning = true"
         );
 
         //[Recommended] Dynamic Resolution
         OVRProjectSetup.AddTask(
             level: OVRProjectSetup.TaskLevel.Recommended,
-            conditionalValidity: buildTargetGroup =>
+            conditionalValidity: _ =>
             {
                 var ovrManager = OVRProjectSetupUtils.FindComponentInScene<OVRManager>();
                 return ovrManager != null;
             },
             platform: BuildTargetGroup.Android,
             group: targetGroup,
-            isDone: buildTargetFroup =>
+            isDone: _ =>
             {
                 var ovrManager = OVRProjectSetupUtils.FindComponentInScene<OVRManager>();
                 return ovrManager == null || ovrManager.enableDynamicResolution;
             },
             message: "Using Dynamic Resolution can help improve quality when GPU Utilization is low, and improve framerate in GPU heavy scenes. It also unlocks GPU Level 5 on Meta Quest 2, Pro and 3. Consider disabling it when profiling and optimizing your application.",
-            fix: buildTargetGroup =>
+            fix: _ =>
             {
                 var ovrManager = OVRProjectSetupUtils.FindComponentInScene<OVRManager>();
                 if (ovrManager)
                 {
                     ovrManager.enableDynamicResolution = true;
-                    if (ovrManager.minDynamicResolutionScale == 1.0f)
-                        ovrManager.minDynamicResolutionScale = 0.7f;
-                    if (ovrManager.maxDynamicResolutionScale == 1.0f)
-                        ovrManager.maxDynamicResolutionScale = 1.3f;
+                    if (ovrManager.quest2MinDynamicResolutionScale == 1.0f && ovrManager.quest2MaxDynamicResolutionScale == 1.0f)
+                    {
+                        ovrManager.quest2MinDynamicResolutionScale = 0.7f;
+                        ovrManager.quest2MaxDynamicResolutionScale = 1.3f;
+                    }
+
+                    if (ovrManager.quest3MinDynamicResolutionScale == 1.0f && ovrManager.quest3MaxDynamicResolutionScale == 1.0f)
+                    {
+                        ovrManager.quest3MinDynamicResolutionScale = 0.7f;
+                        ovrManager.quest3MaxDynamicResolutionScale = 1.6f;
+                    }
                 }
             },
-            fixMessage: "OVRManager.enableDynamicResolution = true, OVRManager.minDynamicResolutionScale = 0.7f, OVRManager.maxDynamicResolution = 1.3f"
+            fixMessage: "OVRManager.enableDynamicResolution = true, OVRManager.quest2MinDynamicResolutionScale = 0.7f, OVRManager.quest2MaxDynamicResolutionScale = 1.3f, OVRManager.quest3MinDynamicResolutionScale = 0.7f, OVRManager.quest3MaxDynamicResolutionScale = 1.6f"
+        );
+
+#if USING_URP && UNITY_2022_2_OR_NEWER
+        // [Recommended] Disable Depth Texture
+        OVRProjectSetup.AddTask(
+            level: OVRProjectSetup.TaskLevel.Recommended,
+            platform: BuildTargetGroup.Android,
+            group: targetGroup,
+            isDone: _ =>
+            {
+                var pipelineAssets = new System.Collections.Generic.List<RenderPipelineAsset>();
+                QualitySettings.GetAllRenderPipelineAssetsForPlatform("Android", ref pipelineAssets);
+
+                return !pipelineAssets.OfType<UniversalRenderPipelineAsset>().Any(asset => asset.supportsCameraDepthTexture);
+            },
+            fix: _ =>
+            {
+                var pipelineAssets = new System.Collections.Generic.List<RenderPipelineAsset>();
+                QualitySettings.GetAllRenderPipelineAssetsForPlatform("Android", ref pipelineAssets);
+
+                foreach (var urpAsset in pipelineAssets.OfType<UniversalRenderPipelineAsset>())
+                {
+                    urpAsset.supportsCameraDepthTexture = false;
+                }
+            },
+            message: "Enabling Depth Texture may significantly impact performance. It is recommended to disable it when it isn't required in a shader.");
+
+        // [Recommended] Disable Opaque Texture
+        OVRProjectSetup.AddTask(
+            level: OVRProjectSetup.TaskLevel.Recommended,
+            platform: BuildTargetGroup.Android,
+            group: targetGroup,
+            isDone: _ =>
+            {
+                var pipelineAssets = new System.Collections.Generic.List<RenderPipelineAsset>();
+                QualitySettings.GetAllRenderPipelineAssetsForPlatform("Android", ref pipelineAssets);
+
+                return !pipelineAssets.OfType<UniversalRenderPipelineAsset>().Any(asset => asset.supportsCameraOpaqueTexture);
+            },
+            fix: _ =>
+            {
+                var pipelineAssets = new System.Collections.Generic.List<RenderPipelineAsset>();
+                QualitySettings.GetAllRenderPipelineAssetsForPlatform("Android", ref pipelineAssets);
+
+                foreach (var urpAsset in pipelineAssets.OfType<UniversalRenderPipelineAsset>())
+                {
+                    urpAsset.supportsCameraOpaqueTexture = false;
+                }
+            },
+            message: "Enabling Opaque Texture may significantly impact performance. It is recommended to disable it when it isn't required in a shader.");
+
+        // [Recommended] Disable HDR
+        OVRProjectSetup.AddTask(
+            level: OVRProjectSetup.TaskLevel.Recommended,
+            platform: BuildTargetGroup.Android,
+            group: targetGroup,
+            isDone: _ =>
+            {
+                var pipelineAssets = new System.Collections.Generic.List<RenderPipelineAsset>();
+                QualitySettings.GetAllRenderPipelineAssetsForPlatform("Android", ref pipelineAssets);
+
+                return !pipelineAssets
+                    .OfType<UniversalRenderPipelineAsset>()
+                    .Any(asset => asset.supportsHDR);
+            },
+            fix: _ =>
+            {
+                var pipelineAssets = new System.Collections.Generic.List<RenderPipelineAsset>();
+                QualitySettings.GetAllRenderPipelineAssetsForPlatform("Android", ref pipelineAssets);
+
+                foreach (var urpAsset in pipelineAssets.OfType<UniversalRenderPipelineAsset>())
+                {
+                    urpAsset.supportsHDR = false;
+                }
+            },
+            message: "Using HDR may significantly impact performance. It is recommended to disable HDR.");
+
+        // [Recommended] Disable FSR
+        OVRProjectSetup.AddTask(
+            level: OVRProjectSetup.TaskLevel.Recommended,
+            platform: BuildTargetGroup.Android,
+            group: targetGroup,
+            isDone: _ =>
+            {
+                var pipelineAssets = new System.Collections.Generic.List<RenderPipelineAsset>();
+                QualitySettings.GetAllRenderPipelineAssetsForPlatform("Android", ref pipelineAssets);
+
+                return !pipelineAssets
+                    .OfType<UniversalRenderPipelineAsset>()
+                    .Any(asset => asset.upscalingFilter == UpscalingFilterSelection.FSR);
+            },
+            fix: _ =>
+            {
+                var pipelineAssets = new System.Collections.Generic.List<RenderPipelineAsset>();
+                QualitySettings.GetAllRenderPipelineAssetsForPlatform("Android", ref pipelineAssets);
+
+                foreach (var urpAsset in pipelineAssets.OfType<UniversalRenderPipelineAsset>())
+                {
+                    urpAsset.upscalingFilter = UpscalingFilterSelection.Auto;
+                }
+            },
+            message: "Using FSR may significantly impact performance. It is recommended to switch Upscaling Filter to Auto.");
+
+        // [Recommended] Disable Camera Stack
+        OVRProjectSetup.AddTask(
+            level: OVRProjectSetup.TaskLevel.Recommended,
+            platform: BuildTargetGroup.Android,
+            group: targetGroup,
+            conditionalValidity: _ =>
+            {
+                    // We must check if the current render pipeline asset is a URP asset,
+                    // or else cameraData.cameraStack will internally derefence a null value.
+                    return GraphicsSettings.defaultRenderPipeline is UniversalRenderPipelineAsset;
+            },
+            isDone: _ =>
+            {
+                    // Any camera in the scene is using a camera stack
+                    return !OVRProjectSetupUtils
+                    .FindComponentsInScene<Camera>()
+                    ?.Select(camera => camera.GetUniversalAdditionalCameraData())
+                    ?.Any(cameraData => cameraData.cameraStack?.Any() ?? false) ?? false;
+            },
+            message: "Using the camera stack may significantly impact performance. It is not recommended to use the camera stack feature."
+        );
+#endif
+
+#if USING_URP
+            const string urpFixLink = "https://developers.meta.com/horizon/documentation/unity/dynamic-resolution-unity/#temprt-reallocation-leading-to-oom-fixed-in-unity-600001f1-and-2022315f1";
+            const string minValidUrpPackageVersionString = "14.0.9";
+            const string urpPackageName = "com.unity.render-pipelines.universal";
+            const string urpGit = "https://github.com/Oculus-VR/Unity-Graphics.git";
+            var minValidPackageVersion = new Version(minValidUrpPackageVersionString);
+            OVRProjectSetup.AddTask(
+                level: OVRProjectSetup.TaskLevel.Required,
+                platform: BuildTargetGroup.Android,
+                group: targetGroup,
+                conditionalValidity: _ =>
+                {
+                    if (!PackageList.PackageManagerListAvailable)
+                    {
+                        return false;
+                    }
+
+                    var ovrManager = OVRProjectSetupUtils.FindComponentInScene<OVRManager>();
+                    return ovrManager != null && ovrManager.enableDynamicResolution;
+                },
+            isDone: _ =>
+            {
+                var urpPackage = PackageList.GetPackage(urpPackageName);
+                if (urpPackage == null)
+                {
+                    return true;
+                }
+
+                if (urpPackage.packageId.Contains(urpGit) && urpPackage.version is "14.0.7" or "14.0.8")
+                {
+                    // We've fixed the bug in our own URP fork
+                    return true;
+                }
+
+                if (!Version.TryParse(urpPackage.version, out var version))
+                {
+                    // failed to parse the package version, don't trigger the setup rule
+                    return true;
+                }
+
+                return version >= minValidPackageVersion;
+            },
+            message: $"Using Dynamic Resolution and a URP version older than {minValidUrpPackageVersionString} will impact performance. It's recommended that you update your URP package.",
+            url: urpFixLink
+        );
+#endif
+        // [Recommended] Use recommended MSAA level from OVRPlugin
+        OVRProjectSetup.AddTask(
+           level: OVRProjectSetup.TaskLevel.Recommended,
+           platform: BuildTargetGroup.Android,
+           group: targetGroup,
+           isDone: buildTargetGroup =>
+           {
+#if USING_URP
+               var pipelineAssets = new System.Collections.Generic.List<RenderPipelineAsset>();
+               QualitySettings.GetAllRenderPipelineAssetsForPlatform("Android", ref pipelineAssets);
+               foreach (var urpAsset in pipelineAssets.OfType<UniversalRenderPipelineAsset>())
+               {
+                   if (urpAsset.msaaSampleCount != OVRPlugin.recommendedMSAALevel)
+                   {
+                       return false;
+                   }
+               }
+               return true;
+#else
+               return QualitySettings.antiAliasing == OVRPlugin.recommendedMSAALevel;
+#endif
+           },
+           message: "Use recommaned MSAA level for Android",
+           fix: buildTargetGroup =>
+           {
+#if USING_URP
+               var pipelineAssets = new System.Collections.Generic.List<RenderPipelineAsset>();
+               QualitySettings.GetAllRenderPipelineAssetsForPlatform("Android", ref pipelineAssets);
+               foreach (var urpAsset in pipelineAssets.OfType<UniversalRenderPipelineAsset>())
+               {
+                   urpAsset.msaaSampleCount = OVRPlugin.recommendedMSAALevel;
+               }
+#else
+               QualitySettings.antiAliasing = OVRPlugin.recommendedMSAALevel;
+#endif
+           },
+           fixMessage: "Set MSAA for all URP Asset to " + OVRPlugin.recommendedMSAALevel.ToString()
         );
     }
 }

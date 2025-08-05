@@ -18,31 +18,41 @@
  * limitations under the License.
  */
 
-using System;
-using System.Threading.Tasks;
+using Meta.XR.Samples;
 using Unity.Collections;
 using UnityEngine;
 
 /// <summary>
 /// A smaller helper class for Custom Scene Manager samples.
 /// </summary>
+[MetaCodeSample("CoreSDK-MixedReality")]
 public class SceneManagerHelper
 {
     public GameObject AnchorGameObject { get; }
+    private readonly Transform _trackingSpace;
+    private Material _material;
 
-    public SceneManagerHelper(GameObject gameObject)
+    public SceneManagerHelper(GameObject gameObject, Transform trackingSpace, Material material)
     {
         AnchorGameObject = gameObject;
+        _trackingSpace = trackingSpace;
+        _material = material;
     }
 
-    public void SetLocation(OVRLocatable locatable, Camera camera = null)
+    public SceneManagerHelper(GameObject gameObject, Transform trackingSpace)
+    {
+        AnchorGameObject = gameObject;
+        _trackingSpace = trackingSpace;
+        _material = new Material(Shader.Find("Standard"));
+    }
+
+    public void SetLocation(OVRLocatable locatable)
     {
         if (!locatable.TryGetSceneAnchorPose(out var pose))
             return;
 
-        var projectionCamera = camera == null ? Camera.main : camera;
-        var position = pose.ComputeWorldPosition(projectionCamera);
-        var rotation = pose.ComputeWorldRotation(projectionCamera);
+        var position = pose.ComputeWorldPosition(_trackingSpace);
+        var rotation = pose.ComputeWorldRotation(_trackingSpace);
 
         if (position != null && rotation != null)
             AnchorGameObject.transform.SetPositionAndRotation(
@@ -54,12 +64,14 @@ public class SceneManagerHelper
         var planeGO = GameObject.CreatePrimitive(PrimitiveType.Cube);
         planeGO.name = "Plane";
         planeGO.transform.SetParent(AnchorGameObject.transform, false);
+        planeGO.transform.localPosition = bounds.BoundingBox.center;
         planeGO.transform.localScale = new Vector3(
             bounds.BoundingBox.size.x,
             bounds.BoundingBox.size.y,
             0.01f);
+        planeGO.GetComponent<MeshRenderer>().material = new Material(_material);
         planeGO.GetComponent<MeshRenderer>().material.SetColor(
-            "_Color", UnityEngine.Random.ColorHSV());
+            "_BaseColor", UnityEngine.Random.ColorHSV());
     }
 
     public void UpdatePlane(OVRBounded2D bounds)
@@ -69,6 +81,7 @@ public class SceneManagerHelper
             CreatePlane(bounds);
         else
         {
+            planeGO.transform.localPosition = bounds.BoundingBox.center;
             planeGO.transform.localScale = new Vector3(
                 bounds.BoundingBox.size.x,
                 bounds.BoundingBox.size.y,
@@ -81,11 +94,11 @@ public class SceneManagerHelper
         var volumeGO = GameObject.CreatePrimitive(PrimitiveType.Cube);
         volumeGO.name = "Volume";
         volumeGO.transform.SetParent(AnchorGameObject.transform, false);
-        volumeGO.transform.localPosition = new Vector3(
-            0, 0, -bounds.BoundingBox.size.z / 2);
+        volumeGO.transform.localPosition = bounds.BoundingBox.center;
         volumeGO.transform.localScale = bounds.BoundingBox.size;
+        volumeGO.GetComponent<MeshRenderer>().material = new Material(_material);
         volumeGO.GetComponent<MeshRenderer>().material.SetColor(
-            "_Color", UnityEngine.Random.ColorHSV());
+            "_BaseColor", UnityEngine.Random.ColorHSV());
     }
 
     public void UpdateVolume(OVRBounded3D bounds)
@@ -95,8 +108,7 @@ public class SceneManagerHelper
             CreateVolume(bounds);
         else
         {
-            volumeGO.transform.localPosition = new Vector3(
-                0, 0, -bounds.BoundingBox.size.z / 2);
+            volumeGO.transform.localPosition = bounds.BoundingBox.center;
             volumeGO.transform.localScale = bounds.BoundingBox.size;
         }
     }
@@ -118,8 +130,9 @@ public class SceneManagerHelper
         meshGO.transform.SetParent(AnchorGameObject.transform, false);
         meshGO.GetComponent<MeshFilter>().sharedMesh = trimesh;
         meshGO.GetComponent<MeshCollider>().sharedMesh = trimesh;
+        meshGO.GetComponent<MeshRenderer>().material = new Material(_material);
         meshGO.GetComponent<MeshRenderer>().material.SetColor(
-            "_Color", UnityEngine.Random.ColorHSV());
+            "_BaseColor", UnityEngine.Random.ColorHSV());
     }
 
     public void UpdateMesh(OVRTriangleMesh mesh)
@@ -128,4 +141,6 @@ public class SceneManagerHelper
         if (meshGO != null) UnityEngine.Object.Destroy(meshGO);
         CreateMesh(mesh);
     }
+
+
 }

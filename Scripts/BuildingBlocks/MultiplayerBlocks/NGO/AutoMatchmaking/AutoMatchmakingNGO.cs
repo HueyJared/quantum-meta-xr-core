@@ -18,7 +18,7 @@
  * limitations under the License.
  */
 
-#if UNITY_SERVICES_RELAY_MODULE_DEFINED && UNITY_SERVICES_LOBBY_MODULE_DEFINED && UNITY_NGO_MODULE_DEFINED
+#if UNITY_MULTIPLAYER_SERVICES_MODULE_DEFINED && UNITY_NGO_MODULE_DEFINED
 #define UNITY_SERVICES_INSTALLED
 #endif
 
@@ -40,12 +40,35 @@ using UnityEngine;
 
 namespace Meta.XR.MultiplayerBlocks.NGO
 {
+    /// <summary>
+    /// The class for doing auto-matchmaking for your game when using the Unity Netcode for Gameobjects networking framework.
+    /// On <c>Awake()</c> this class will look for an available game room or create a new one if none is found.
+    /// This room will then be automatically joined and the game session is ready to be started.
+    /// </summary>
+    /// <remarks>This behaviour of auto-matchmaking is best suited for projects in the prototype phase and should
+    /// be replaced by another matchmaking system once your project is closer to production.</remarks>
     public class AutoMatchmakingNGO : MonoBehaviour
     {
+        /// <summary>
+        /// The maximum number of players allowed per game room.
+        /// </summary>
         public int maxPlayersPerRoom = 4;
+
+        /// <summary>
+        /// The name of the lobby that will be automatically created when no available game rooms are found to be joined.
+        /// </summary>
         public string lobbyName = "lobbyName";
+
+        /// <summary>
+        /// The maximum number of retries this class will attempt to connect to a game room if a connection attempt fails.
+        /// </summary>
         public int maxRetries = 3;
-        public Vector2 retryInterval = new(0.1f, 0.5f);
+
+        /// <summary>
+        /// The interval range, in seconds, from which a random value will be chosen and awaited before attempting a new
+        /// connection after the previous attempt failed.
+        /// </summary>
+        public Vector2 retryInterval = new(1f, 3f);
         private const string JoinCodeKey = "joinCode";
 
 #pragma warning disable CS1998 // Async method lacks 'await' operators and will run synchronously
@@ -77,7 +100,7 @@ namespace Meta.XR.MultiplayerBlocks.NGO
 
 #if UNITY_SERVICES_INSTALLED
         private Lobby _connectedLobby;
-        private static bool IsLobbyHost(Lobby lobby) => lobby.HostId == AuthenticationService.Instance.PlayerId;
+        private static bool IsLobbyHost(Lobby lobby) => lobby != null && lobby.HostId == AuthenticationService.Instance.PlayerId;
 
         private async Task<Lobby> CreateOrJoinLobby()
         {
@@ -119,7 +142,7 @@ namespace Meta.XR.MultiplayerBlocks.NGO
 
         private static async Task<Lobby> JoinLobby()
         {
-            var lobby = await Lobbies.Instance.QuickJoinLobbyAsync();
+            var lobby = await LobbyService.Instance.QuickJoinLobbyAsync();
             var joinAllocation = await RelayService.Instance.JoinAllocationAsync(joinCode: lobby.Data[JoinCodeKey].Value);
 
             FindObjectOfType<UnityTransport>().SetClientRelayData(joinAllocation.RelayServer.IpV4, (ushort)joinAllocation.RelayServer.Port,
@@ -134,7 +157,7 @@ namespace Meta.XR.MultiplayerBlocks.NGO
             var allocation = await RelayService.Instance.CreateAllocationAsync(maxPlayersPerRoom);
             var joinCode = await RelayService.Instance.GetJoinCodeAsync(allocation.AllocationId);
 
-            var lobby = await Lobbies.Instance.CreateLobbyAsync(lobbyName, maxPlayersPerRoom, new CreateLobbyOptions
+            var lobby = await LobbyService.Instance.CreateLobbyAsync(lobbyName, maxPlayersPerRoom, new CreateLobbyOptions
             {
                 Data = new Dictionary<string, DataObject> { { JoinCodeKey, new DataObject(DataObject.VisibilityOptions.Public, joinCode) } },
                 IsPrivate = false
@@ -148,7 +171,7 @@ namespace Meta.XR.MultiplayerBlocks.NGO
         private IEnumerator HeartbeatLobbyCoroutine(string lobbyId, float waitTimeSeconds) {
             var delay = new WaitForSecondsRealtime(waitTimeSeconds);
             while (_connectedLobby != null) {
-                Lobbies.Instance.SendHeartbeatPingAsync(lobbyId);
+                LobbyService.Instance.SendHeartbeatPingAsync(lobbyId);
                 yield return delay;
             }
         }
@@ -171,11 +194,11 @@ namespace Meta.XR.MultiplayerBlocks.NGO
         {
             if (IsLobbyHost(_connectedLobby))
             {
-                Lobbies.Instance.DeleteLobbyAsync(_connectedLobby.Id);
+                LobbyService.Instance.DeleteLobbyAsync(_connectedLobby.Id);
             }
             else
             {
-                Lobbies.Instance.RemovePlayerAsync(_connectedLobby.Id, AuthenticationService.Instance.PlayerId);
+                LobbyService.Instance.RemovePlayerAsync(_connectedLobby.Id, AuthenticationService.Instance.PlayerId);
             }
 
             _connectedLobby = null;

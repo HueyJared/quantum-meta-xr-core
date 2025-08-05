@@ -117,7 +117,7 @@ public class OVRBundleTool : EditorWindow
     private const string deployScenesWhenDeployingApkPrefName = "OVRBundleTool_DeployScenesWithAPK";
     private const string useOptionalTransitionApkPackagePrefName = "OVRBundleTool_UseOptionalPackageName";
 
-    [MenuItem("Oculus/OVR Build/OVR Scene Quick Preview %l", false, 10)]
+    [MenuItem("Meta/OVR Build/OVR Scene Quick Preview %l", false, 10)]
     static void Init()
     {
         currentApkStatus = ApkStatus.UNKNOWN;
@@ -538,7 +538,9 @@ public class OVRBundleTool : EditorWindow
         if (adbTool.isReady)
         {
             string matchedPackageList, error;
+#pragma warning disable CS0618 // Type or member is obsolete
             var transitionPackageName = PlayerSettings.GetApplicationIdentifier(BuildTargetGroup.Android);
+#pragma warning restore CS0618 // Type or member is obsolete
             if (useOptionalTransitionApkPackage)
             {
                 transitionPackageName += ".transition";

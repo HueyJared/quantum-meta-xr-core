@@ -26,11 +26,18 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.XR;
 using Node = UnityEngine.XR.XRNode;
 
 /// <summary>
-/// A head-tracked stereoscopic virtual reality camera rig.
+/// This class is the core component of the <see cref="OVRCameraRig"/> prefab, which provides the transform object to
+/// represent the Oculus tracking space and the trackable objects. It contains  a tracking space
+/// game object to fine-tune the relationship between the head tracking reference frame and your world.
+/// It also contains a center eye anchor, which is the main Unity camera, two anchor game objects for each eye,
+/// and left and right hand anchors for controllers.
+///
+/// For more information, see https://developer.oculus.com/documentation/unity/unity-add-camera-rig/.
 /// </summary>
 [ExecuteInEditMode]
 [HelpURL("https://developer.oculus.com/documentation/unity/unity-add-camera-rig/")]
@@ -600,24 +607,30 @@ public class OVRCameraRig : MonoBehaviour
                 _rightEyeCamera.tag = "MainCamera";
             }
 
-            _centerEyeCamera.stereoTargetEye = StereoTargetEyeMask.Both;
-            _leftEyeCamera.stereoTargetEye = StereoTargetEyeMask.Left;
-            _rightEyeCamera.stereoTargetEye = StereoTargetEyeMask.Right;
-        }
-
-        if (monoscopic && !OVRPlugin.EyeTextureArrayEnabled)
-        {
-            // Output to left eye only when in monoscopic mode
-            if (_centerEyeCamera.stereoTargetEye != StereoTargetEyeMask.Left)
-            {
-                _centerEyeCamera.stereoTargetEye = StereoTargetEyeMask.Left;
-            }
-        }
-        else
-        {
-            if (_centerEyeCamera.stereoTargetEye != StereoTargetEyeMask.Both)
+            if (GraphicsSettings.currentRenderPipeline == null)
             {
                 _centerEyeCamera.stereoTargetEye = StereoTargetEyeMask.Both;
+                _leftEyeCamera.stereoTargetEye = StereoTargetEyeMask.Left;
+                _rightEyeCamera.stereoTargetEye = StereoTargetEyeMask.Right;
+            }
+        }
+
+        if (GraphicsSettings.currentRenderPipeline == null)
+        {
+            if (monoscopic && !OVRPlugin.EyeTextureArrayEnabled)
+            {
+                // Output to left eye only when in monoscopic mode
+                if (_centerEyeCamera.stereoTargetEye != StereoTargetEyeMask.Left)
+                {
+                    _centerEyeCamera.stereoTargetEye = StereoTargetEyeMask.Left;
+                }
+            }
+            else
+            {
+                if (_centerEyeCamera.stereoTargetEye != StereoTargetEyeMask.Both)
+                {
+                    _centerEyeCamera.stereoTargetEye = StereoTargetEyeMask.Both;
+                }
             }
         }
 

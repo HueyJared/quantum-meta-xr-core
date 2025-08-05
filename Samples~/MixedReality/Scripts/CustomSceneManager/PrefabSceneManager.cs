@@ -22,6 +22,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Meta.XR.Samples;
 using UnityEngine;
 
 /// <summary>
@@ -40,6 +41,7 @@ using UnityEngine;
 /// tracking point and only update that. This will keep the relative positions of
 /// all objects consistent, while also updating the location with new tracking data.
 /// </remarks>
+[MetaCodeSample("CoreSDK-MixedReality")]
 public class PrefabSceneManager : MonoBehaviour
 {
     public GameObject WallPrefab;
@@ -47,6 +49,7 @@ public class PrefabSceneManager : MonoBehaviour
     public GameObject FloorPrefab;
     public GameObject FallbackPrefab;
     public float UpdateFrequencySeconds = 5;
+    [SerializeField] private Transform _trackingSpace;
 
     List<(GameObject, OVRLocatable)> _locatableObjects = new List<(GameObject, OVRLocatable)>();
 
@@ -121,7 +124,7 @@ public class PrefabSceneManager : MonoBehaviour
             // create container object
             var gameObject = new GameObject(string.Join(',', classifications));
             gameObject.transform.SetParent(roomGameObject.transform);
-            var helper = new SceneManagerHelper(gameObject);
+            var helper = new SceneManagerHelper(gameObject, _trackingSpace);
             helper.SetLocation(locatable);
 
             // instantiate prefab & set 2D dimensions
@@ -160,7 +163,7 @@ public class PrefabSceneManager : MonoBehaviour
         {
             foreach (var (gameObject, locatable) in _locatableObjects)
             {
-                var helper = new SceneManagerHelper(gameObject);
+                var helper = new SceneManagerHelper(gameObject, _trackingSpace);
                 helper.SetLocation(locatable);
             }
 

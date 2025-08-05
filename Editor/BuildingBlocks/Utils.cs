@@ -23,9 +23,12 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Meta.XR.Editor.Callbacks;
-using Meta.XR.Editor.StatusMenu;
+using Meta.XR.Editor.Id;
+using Meta.XR.Editor.Settings;
 using Meta.XR.Editor.Tags;
+using Meta.XR.Editor.ToolingSupport;
 using Meta.XR.Editor.UserInterface;
+using Meta.XR.Editor.Utils;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -47,7 +50,7 @@ namespace Meta.XR.BuildingBlocks.Editor
         internal static readonly TextureContent.Category BuildingBlocksThumbnails = new("BuildingBlocks/Thumbnails");
         internal static readonly TextureContent.Category BuildingBlocksAnimations = new("BuildingBlocks/Animations");
 
-        internal static readonly TextureContent StatusIcon = TextureContent.CreateContent("ovr_icon_bbw.png",
+        internal static readonly TextureContent StatusIcon = TextureContent.CreateContent("ovr_bb_icon.png",
             Utils.BuildingBlocksIcons, $"Open {BlocksPublicName}");
 
         internal static readonly TextureContent GotoIcon = TextureContent.CreateContent("ovr_icon_link.png",
@@ -55,6 +58,11 @@ namespace Meta.XR.BuildingBlocks.Editor
 
         internal static readonly TextureContent AddIcon = TextureContent.CreateContent("ovr_icon_addblock.png",
             Utils.BuildingBlocksIcons, "Add Block to current scene");
+
+        public static readonly TextureContent CollectionTagBackgroundTexture = TextureContent.CreateContent("ovr_bg_border_radius8.png",
+            BuildingBlocksIcons);
+        public static readonly TextureContent CollectionTagCloseIcon = TextureContent.CreateContent("bb_icon_close.png",
+            BuildingBlocksIcons, "Close");
 
         private const string ExperimentalTagName = "Experimental";
 
@@ -69,7 +77,6 @@ namespace Meta.XR.BuildingBlocks.Editor
                 Color = ExperimentalColor,
                 Icon = ExperimentalIcon,
                 Order = 100,
-                ShowOverlay = true,
                 ToggleableVisibility = true,
                 CanFilterBy = false,
             }
@@ -88,7 +95,6 @@ namespace Meta.XR.BuildingBlocks.Editor
                 Color = ExperimentalColor,
                 Icon = PrototypingIcon,
                 Order = 101,
-                ShowOverlay = true,
                 ToggleableVisibility = true,
                 Show = true,
                 CanFilterBy = false,
@@ -107,13 +113,14 @@ namespace Meta.XR.BuildingBlocks.Editor
                 Color = DebugColor,
                 Icon = DebugIcon,
                 Order = 90,
-                ShowOverlay = true,
                 ToggleableVisibility = true,
                 CanFilterBy = false,
             }
         };
 
         private const string InternalTagName = "Internal";
+
+        internal const string BBOverviewDocURL = "https://developer.oculus.com/documentation/unity/bb-overview/";
 
         internal static Tag InternalTag = new(InternalTagName)
         {
@@ -124,78 +131,6 @@ namespace Meta.XR.BuildingBlocks.Editor
                 Show = false,
                 DefaultVisibility = false,
                 CanFilterBy = false,
-            }
-        };
-
-        internal static Tag AnchorTag = new("Anchor")
-        {
-            Behavior =
-            {
-                CanFilterBy = true
-            }
-        };
-
-        internal static Tag AvatarsTag = new("Avatars")
-        {
-            Behavior =
-            {
-                CanFilterBy = true
-            }
-        };
-
-        internal static Tag InteractionTag = new("Interaction")
-        {
-            Behavior =
-            {
-                CanFilterBy = true
-            }
-        };
-
-        internal static Tag MultiplayerTag = new("Multiplayer")
-        {
-            Behavior =
-            {
-                CanFilterBy = true
-            }
-        };
-
-        internal static Tag PassthroughTag = new("Passthrough")
-        {
-            Behavior =
-            {
-                CanFilterBy = true
-            }
-        };
-
-        internal static Tag SceneTag = new("Scene")
-        {
-            Behavior =
-            {
-                CanFilterBy = true
-            }
-        };
-
-        internal static Tag TrackingTag = new("Tracking")
-        {
-            Behavior =
-            {
-                CanFilterBy = true
-            }
-        };
-
-        internal static Tag UITag = new("UI")
-        {
-            Behavior =
-            {
-                CanFilterBy = true
-            }
-        };
-
-        internal static Tag VoiceTag = new("Voice")
-        {
-            Behavior =
-            {
-                CanFilterBy = true
             }
         };
 
@@ -223,7 +158,6 @@ namespace Meta.XR.BuildingBlocks.Editor
                 Icon = TextureContent.CreateContent("ovr_icon_deprecated.png", Utils.BuildingBlocksIcons,
                     HiddenTagName),
                 Show = true,
-                ShowOverlay = true,
                 ToggleableVisibility = true,
                 DefaultVisibility = false,
                 CanFilterBy = false,
@@ -247,46 +181,60 @@ namespace Meta.XR.BuildingBlocks.Editor
             }
         };
 
+        private const string NewVersionTagName = "New Version Available";
 
+        internal static Tag NewVersionTag = new(NewVersionTagName)
+        {
+            Behavior =
+            {
+                Automated = true,
+                Order = 204,
+                Color = NewColor,
+                Icon = TextureContent.CreateContent("ovr_icon_new.png", Utils.BuildingBlocksIcons,
+                    NewVersionTagName),
+                Show = true,
+                CanFilterBy = false,
+                ShowOverlay = true,
+            }
+        };
 
         private const string DocumentationUrl = "https://developer.oculus.com/documentation/unity/unity-buildingblocks-overview";
 
 
-        internal static readonly Item Item = new()
+        internal const string PrintIndentationString = "\t";
+
+        internal static readonly ToolDescriptor ToolDescriptor = new()
         {
             Name = BlocksPublicName,
+            MenuDescription = "Explore XR Features",
+            MqdhCategoryId = "509819301803627",
             Color = Styles.Colors.AccentColor,
             Icon = StatusIcon,
             InfoTextDelegate = ComputeInfoText,
             PillIcon = GetPillIcon,
             OnClickDelegate = OnStatusMenuClick,
+            BuildOptionsMenuDelegate = BuildingBlocksWindow.BuildSettingsMenu,
             Order = 1,
-            HeaderIcons = new List<Item.HeaderIcon>()
+            AddToStatusMenu = true,
+            Description = BuildingBlocksWindow.Description.text,
+            OnUserSettingsGUI = BuildingBlocksWindow.OnUserSettingsGUI,
+            Documentation = new List<Documentation>()
             {
-                new()
+                new Documentation()
                 {
-                    TextureContent = ConfigIcon,
-                    Color = LightGray,
-                    Action = BuildingBlocksWindow.ShowSettingsMenu
-                },
-                new()
-                {
-                    TextureContent = DocumentationIcon,
-                    Color = LightGray,
-                    Action = () => Application.OpenURL(DocumentationUrl)
-                },
+                    Title = BlocksPublicName,
+                    Url = DocumentationUrl
+                }
             }
         };
 
         static Utils()
         {
-            StatusMenu.RegisterItem(Item);
-
         }
 
 
         private static int ComputeNumberOfNewBlocks() =>
-            BlockBaseData.Registry.Values.Count(data => !data.Hidden && data.Tags.Contains(NewTag));
+            BlockBaseData.Registry.Values.Count(data => !data.Hidden && (data.Tags.Contains(NewTag) || data.Tags.Contains(NewVersionTag)));
 
         private static (string, Color?) ComputeInfoText()
         {
@@ -294,29 +242,26 @@ namespace Meta.XR.BuildingBlocks.Editor
             if (numberOfNewBlocks > 0)
             {
                 return (
-                    $"There {OVREditorUtils.ChoosePlural(numberOfNewBlocks, "is", "are")} {numberOfNewBlocks} new {OVREditorUtils.ChoosePlural(numberOfNewBlocks, "block", "blocks")} available!",
+                    $"{numberOfNewBlocks} new {OVREditorUtils.ChoosePlural(numberOfNewBlocks, "block", "blocks")} available",
                     NewColor);
-            }
-
-            var numberOfBlocks = GetBlocksInScene().Count;
-            return (
-                $"{numberOfBlocks} {OVREditorUtils.ChoosePlural(numberOfBlocks, "block", "blocks")} in current scene.",
-                null);
-        }
-
-        private static (TextureContent, Color?) GetPillIcon()
-        {
-            if (ComputeNumberOfNewBlocks() > 0)
-            {
-                return (NewTag.Behavior.Icon, NewColor);
             }
 
             return (null, null);
         }
 
-        private static void OnStatusMenuClick(Item.Origins origin)
+        private static (TextureContent, Color?, bool) GetPillIcon()
         {
-            BuildingBlocksWindow.ShowWindow(origin);
+            if (ComputeNumberOfNewBlocks() > 0)
+            {
+                return (NewTag.Behavior.Icon, NewColor, true);
+            }
+
+            return (null, null, false);
+        }
+
+        private static void OnStatusMenuClick(Origins origin)
+        {
+            BuildingBlocksWindow.ShowWindow(origin, null);
         }
 
         public static BlockData GetBlockData(this BuildingBlock block) => GetBlockData(block.blockId);
@@ -342,19 +287,21 @@ namespace Meta.XR.BuildingBlocks.Editor
 
         public static List<BuildingBlock> GetBlocks(this BlockData data)
         {
-            return Object.FindObjectsByType<BuildingBlock>(FindObjectsSortMode.None).Where(x => x.BlockId == data.Id)
+            return Object.FindObjectsByType<BuildingBlock>(FindObjectsSortMode.None)
+                .Where(x => x.BlockId == data.Id)
                 .ToList();
         }
 
         public static List<BuildingBlock> GetBlocks(string blockId)
         {
-            return GetBlockData(blockId)?.GetBlocks();
+            return GetBlockData(blockId)?.GetBlocks() ?? new List<BuildingBlock>();
         }
 
         public static List<T> GetBlocksWithType<T>() where T : Component
         {
             return Object.FindObjectsByType<T>(FindObjectsSortMode.None)
-                .Where(controller => controller.GetComponent<BuildingBlock>() != null).ToList();
+                .Where(controller => controller.GetComponent<BuildingBlock>() != null)
+                .ToList();
         }
 
         public static List<T> GetBlocksWithBaseClassType<T>() where T : Component
@@ -445,6 +392,36 @@ namespace Meta.XR.BuildingBlocks.Editor
                 .Count(x => x.BlockId == blockData.Id);
         }
 
+        public static void BreakBlockConnection(this BuildingBlock buildingBlock)
+        {
+            if (buildingBlock == null)
+            {
+                return;
+            }
+            if (EditorUtility.DisplayDialog(
+                    "Confirm Operation",
+                    "Are you sure you want to break Block connection? \n\nThis action cannot be undone.",
+                    "Yes",
+                    "No"))
+            {
+                var dependents =
+                    buildingBlock
+                        .GetBlockData()
+                        .GetUsingBlockDatasInScene()
+                        .SelectMany(x => x.GetBlocks());
+
+                foreach (var dep in dependents)
+                {
+                    BreakBlockConnection(dep);
+                }
+
+                var go = buildingBlock.gameObject;
+                go.name = go.name.Replace(Utils.BlockPublicTag, string.Empty).TrimStart();
+
+                Object.DestroyImmediate(buildingBlock);
+            }
+        }
+
         public static T FindComponentInScene<T>() where T : Component
         {
             var scene = SceneManager.GetActiveScene();
@@ -469,9 +446,55 @@ namespace Meta.XR.BuildingBlocks.Editor
 
         internal static bool IsPackageInstalled(string packageId)
         {
-            return CustomPackageDependencyRegistry.IsPackageDepInCustomRegistry(packageId)
-                ? CustomPackageDependencyRegistry.IsPackageInstalled(packageId)
-                : OVRProjectSetupUtils.IsPackageInstalled(packageId);
+            if (CustomPackageDependencyRegistry.IsPackageDepInCustomRegistry(packageId))
+            {
+                return CustomPackageDependencyRegistry.IsPackageInstalled(packageId);
+            }
+
+            return PackageList.IsPackageInstalledWithValidVersion(packageId);
+        }
+
+        internal static void UpdateBlockUsageFrequency(BlockData blockData)
+        {
+            var freqTable = LoadBlocksUsageFrequencyTable();
+            if (freqTable == null)
+            {
+                freqTable = new();
+            }
+
+            if (freqTable.ContainsKey(blockData.Id))
+            {
+                freqTable[blockData.Id] += 1;
+            }
+            else
+            {
+                freqTable.Add(blockData.Id, 1);
+            }
+
+            SaveUsageFreqTable(freqTable);
+        }
+
+        private static Setting<string> _blocksUsageFrequency;
+        private static Setting<string> BlocksUsageFrequency => _blocksUsageFrequency ??= new UserString()
+        {
+            Owner = ToolDescriptor,
+            Uid = $"BuildingBlocks_UsageFreq_{Application.dataPath}",
+            Default = string.Empty,
+            SendTelemetry = false
+        };
+
+        internal static SerializableDictionary<string, int> LoadBlocksUsageFrequencyTable()
+        {
+            var value = BlocksUsageFrequency.Value;
+            return string.IsNullOrEmpty(value)
+                ? null
+                : JsonUtility.FromJson<SerializableDictionary<string, int>>(value);
+        }
+
+        private static void SaveUsageFreqTable(SerializableDictionary<string, int> data)
+        {
+            var json = JsonUtility.ToJson(data);
+            BlocksUsageFrequency.SetValue(json);
         }
 
 
@@ -527,6 +550,62 @@ namespace Meta.XR.BuildingBlocks.Editor
                 targetVersionParts.Length > 2 ? targetVersionParts[2] : 0);
 
             return currentVersion.CompareTo(targetVersion);
+        }
+
+        public static readonly Func<bool> IsApplicationPlaying = () => Application.isPlaying;
+        internal static class Sort
+        {
+            public static IEnumerable<BlockBaseData> Alphabetical(IEnumerable<BlockBaseData> blocks) => blocks.OrderByDescending(b => b);
+
+            public static IEnumerable<BlockBaseData> MostUsed(IEnumerable<BlockBaseData> blocks) => MostUsed(blocks, LoadBlocksUsageFrequencyTable());
+
+            internal static IEnumerable<BlockBaseData> MostUsed(IEnumerable<BlockBaseData> blocks, SerializableDictionary<string, int> frequencyTable)
+            {
+                if (frequencyTable == null) return blocks;
+
+                var unusedBlocks = blocks.Where(b => !frequencyTable.ContainsKey(b.Id));
+                var frequentlyUsedBlocks = frequencyTable
+                    .OrderByDescending(kvp => kvp.Value)
+                    .SelectMany(kvp => blocks.Where(block => block.Id == kvp.Key))
+                    .ToList();
+                frequentlyUsedBlocks.AddRange(unusedBlocks);
+
+                return frequentlyUsedBlocks;
+            }
+
+            public static IEnumerable<BlockBaseData> MostPopular(IEnumerable<BlockBaseData> blocks)
+            {
+                return blocks.Where(obj => !string.IsNullOrEmpty(obj.name))
+                    .OrderBy(block => block.Order)
+                    .ThenBy(block => block.BlockName.Value);
+            }
+        }
+
+        internal static IEnumerable<OVRConfigurationTask> GetAssociatedRules(this BuildingBlock block)
+            => block.GetBlockData()?.GetAssociatedRules(block) ?? Enumerable.Empty<OVRConfigurationTask>();
+
+        internal static MonoScript FindMonoScriptByTypeName(string typeName)
+        {
+            if (string.IsNullOrEmpty(typeName))
+            {
+                return null;
+            }
+
+            var possibleFileName = Type.GetType(typeName)?.Name; // file name most likely the same to class name
+            var guid = AssetDatabase.FindAssets(possibleFileName).FirstOrDefault();
+            if (guid == null) // heavier if file not found by class name - iterate through MonoScript for the type
+            {
+                guid = AssetDatabase.FindAssets("t:MonoScript")
+                    .FirstOrDefault(script => script.GetType().AssemblyQualifiedName == typeName);
+            }
+            return !string.IsNullOrEmpty(guid)
+                ? AssetDatabase.LoadAssetAtPath<MonoScript>(AssetDatabase.GUIDToAssetPath(guid))
+                : null;
+        }
+
+        internal static string[] GetClassNamesFromAssemblyQualifiedNames(string[] assemblyQualifiedNames)
+        {
+            return assemblyQualifiedNames.Select(s => s.Split(",").FirstOrDefault()).ToArray();
         }
     }
 }

@@ -18,7 +18,6 @@
  * limitations under the License.
  */
 
-using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
@@ -28,6 +27,22 @@ namespace Meta.XR.BuildingBlocks.Editor
 {
     public class HandTrackingBlockData : BlockData
     {
+        internal override IReadOnlyCollection<InstallationStepInfo> InstallationSteps
+        {
+            get
+            {
+                var cameraBlockData = Utils.GetBlockData(BlockDataIds.CameraRig);
+                return new List<InstallationStepInfo>
+                {
+                    new(cameraBlockData, "Collects the reference of {0}."),
+                    new(Prefab, "Instantiates {0} prefab for left hand."),
+                    new(null, $"Sets left hand's configuration to <b>{nameof(OVRHand)}</b>, <b>{nameof(OVRSkeleton)}</b>, and <b>{nameof(OVRMesh)}</b> components."),
+                    new(Prefab, "Instantiates {0} prefab for right hand."),
+                    new(null, $"Sets right hand's configuration to <b>{nameof(OVRHand)}</b>, <b>{nameof(OVRSkeleton)}</b>, and <b>{nameof(OVRMesh)}</b> components.")
+                };
+            }
+        }
+
         protected override List<GameObject> InstallRoutine(GameObject selectedGameObject)
         {
             var cameraRigBB = Utils.GetBlocksWithType<OVRCameraRig>().First();
@@ -36,7 +51,7 @@ namespace Meta.XR.BuildingBlocks.Editor
             leftHand.SetActive(true);
             leftHand.name = $"{Utils.BlockPublicTag} {BlockName} left";
             Undo.RegisterCreatedObjectUndo(leftHand, "Create left hand.");
-            Undo.SetTransformParent(leftHand.transform, cameraRigBB.leftHandAnchor, true, "Parent to camera rig.");
+            Undo.SetTransformParent(leftHand.transform, cameraRigBB.leftHandAnchor, false, "Parent to camera rig.");
 
             leftHand.GetComponent<OVRHand>().HandType = OVRHand.Hand.HandLeft;
             leftHand.GetComponent<OVRSkeleton>().SetSkeletonType(OVRSkeleton.SkeletonType.HandLeft);
@@ -46,7 +61,7 @@ namespace Meta.XR.BuildingBlocks.Editor
             rightHand.SetActive(true);
             rightHand.name = $"{Utils.BlockPublicTag} {BlockName} right";
             Undo.RegisterCreatedObjectUndo(rightHand, "Create right hand.");
-            Undo.SetTransformParent(rightHand.transform, cameraRigBB.rightHandAnchor, true, "Parent to camera rig.");
+            Undo.SetTransformParent(rightHand.transform, cameraRigBB.rightHandAnchor, false, "Parent to camera rig.");
 
             rightHand.GetComponent<OVRHand>().HandType = OVRHand.Hand.HandRight;
             rightHand.GetComponent<OVRSkeleton>().SetSkeletonType(OVRSkeleton.SkeletonType.HandRight);

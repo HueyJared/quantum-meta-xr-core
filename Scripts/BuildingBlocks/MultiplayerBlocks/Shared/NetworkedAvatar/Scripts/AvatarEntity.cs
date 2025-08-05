@@ -20,48 +20,47 @@
 
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using Meta.XR.BuildingBlocks;
 using UnityEngine;
+
 #if META_AVATAR_SDK_DEFINED
 using Oculus.Avatar2;
+using Oculus.Avatar2.Experimental;
+using CAPI = Oculus.Avatar2.CAPI;
 #endif // META_AVATAR_SDK_DEFINED
 
 namespace Meta.XR.MultiplayerBlocks.Shared
 {
-    public interface IAvatarBehaviour
-    {
-        // synced to network, can be 0 if user not entitled
-        public ulong OculusId { get; }
-        // synced to network, indicating which avatar from sample assets is used
-        // this should be initialized randomly for each user before entity spawned
-        public int LocalAvatarIndex { get; }
-        public bool HasInputAuthority { get; }
-        public void ReceiveStreamData(byte[] bytes);
-        public bool ShouldReduceLOD(int nAvatars);
-    }
-
 #if META_AVATAR_SDK_DEFINED
     /// <summary>
-    /// Avatar Entity implementation for Networked Avatar, loads remote/local avatar according to IAvatarBehaviour
-    /// and also provide fallback solution to local zip avatar with a randomized preloaded avatar from sample assets
-    /// when the user is not entitled (no Oculus Id) or has no avatar setup
+    /// The Avatar Entity implementation for Networked Avatar, which loads a remote/local avatar according to <see cref="IAvatarBehaviour"/>.
+    /// It also provides a fallback solution to a local zip avatar with a randomized preloaded avatar from sample assets
+    /// when the user is not entitled (no Meta Id) or has no avatar setup.
+    /// For more information on the Meta Avatars SDK, see https://developer.oculus.com/documentation/unity/meta-avatars-overview/.
     /// </summary>
-    public class AvatarEntity : OvrAvatarEntity
+    [DefaultExecutionOrder(50)] // after GpuSkinningConfiguration initializes
+    public class AvatarEntity : OvrAvatarEntity, IAvatarStreamConfig
     {
-        [SerializeField] private StreamLOD streamLOD = StreamLOD.Medium;
-        [SerializeField] private float intervalToSendDataInSec = 0.08f;
+        /// <summary>
+        /// Event triggered when the <see cref="AvatarEntity"/> is spawned.
+        /// </summary>
+        public static event Action<AvatarEntity> OnSpawned;
 
-        private static int _avatarCount;
+#if META_AVATAR_SDK_28_OR_NEWER
+        [Header("Face Pose Input")]
+        [SerializeField]
+        private OvrAvatarFacePoseBehavior m_facePoseProvider;
+        [SerializeField]
+        private OvrAvatarEyePoseBehavior m_eyePoseProvider;
+#endif
 
-        private readonly List<byte[]> _streamedDataArray = new();
-        private const int MaxBytesToLog = 5;
+        private byte[] _streamedData;
         private float _cycleStartTime;
-        private bool _skeletonLoaded;
+        private bool _isSkeletonLoaded;
         private bool _initialAvatarLoaded;
         private IAvatarBehaviour _avatarBehaviour;
-
-        private float IntervalToSendDataInSec => _avatarBehaviour.ShouldReduceLOD(_avatarCount) ? intervalToSendDataInSec * 2 : intervalToSendDataInSec;
+        private StreamLOD _streamLevel = StreamLOD.Medium;
+        private float _intervalToSendDataInSec = 0.08f;
 
         /// <summary>
         /// Could be triggered by any changes like oculus id, local avatar index, network connection etc.
@@ -73,7 +72,7 @@ namespace Meta.XR.MultiplayerBlocks.Shared
                 return;
             }
 
-            _skeletonLoaded = false;
+            _isSkeletonLoaded = false;
             EntityActive = false;
             Teardown();
             CreateEntity();
@@ -87,16 +86,16 @@ namespace Meta.XR.MultiplayerBlocks.Shared
             {
                 throw new InvalidOperationException("Using AvatarEntity without an IAvatarBehaviour");
             }
-        }
+#if META_AVATAR_SDK_28_OR_NEWER
+            // Disable OvrAvatarAnimationBehavior on Awake to avoid creation of animation rig
+            var animationBehavior = GetComponent<OvrAvatarAnimationBehavior>();
+            if (animationBehavior != null)
+            {
+                animationBehavior.enabled = false;
+            }
+#endif
 
-        private void OnEnable()
-        {
-            _avatarCount++;
-        }
-
-        private void OnDisable()
-        {
-            _avatarCount--;
+            OnSpawned?.Invoke(this);
         }
 
         private void Start()
@@ -109,32 +108,91 @@ namespace Meta.XR.MultiplayerBlocks.Shared
             ConfigureAvatar();
             base.Awake(); // creating avatar entity here
 
+#if META_AVATAR_SDK_28_OR_NEWER
+            SetActiveView(_avatarBehaviour.HasInputAuthority ? CAPI.ovrAvatar2EntityViewFlags.FirstPerson : CAPI.ovrAvatar2EntityViewFlags.ThirdPerson);
+#else
             if (!_avatarBehaviour.HasInputAuthority)
             {
                 SetActiveView(CAPI.ovrAvatar2EntityViewFlags.ThirdPerson);
             }
+#endif
 
             LoadAvatar();
             _initialAvatarLoaded = true;
         }
 
+#if META_AVATAR_SDK_28_OR_NEWER
+        private OvrAvatarInputManagerBehavior m_bodyTracking;
+        public OvrAvatarInputManagerBehavior BodyTracking
+        {
+            get => m_bodyTracking;
+            protected set
+            {
+                m_bodyTracking = value;
+                SetInputManager(value);
+            }
+        }
+
+        private OvrAvatarInputManagerBehavior FindAvatarInputManagerBehavior()
+        {
+            foreach (var b in FindObjectsByType<OvrAvatarInputManagerBehavior>(FindObjectsSortMode.None))
+            {
+                if (b.isActiveAndEnabled)
+                {
+                    return b;
+                }
+            }
+
+            return null;
+        }
+#endif
+
         private void ConfigureAvatar()
         {
-            if (_avatarBehaviour.HasInputAuthority)
+            var isLocal = _avatarBehaviour.HasInputAuthority;
+            SetIsLocal(isLocal);
+            gameObject.name = isLocal ? "LocalAvatar" : "RemoteAvatar";
+
+            if (isLocal)
             {
-                SetIsLocal(true);
+#if META_AVATAR_SDK_28_OR_NEWER
+                // based on Preset_Default we remove hand scaling for local
+                _creationInfo.features &= ~CAPI.ovrAvatar2EntityFeatures.HandScaling;
+
+                var body = FindAvatarInputManagerBehavior();
+                BodyTracking = body;
+
+                SetFacePoseProvider(m_facePoseProvider);
+                SetEyePoseProvider(m_eyePoseProvider);
+
+                AvatarLODManager.Instance.firstPersonAvatarLod = AvatarLOD;
+                AdjustAvatarLOD(_streamLevel);
+
+                // Re-enable animation behavior for local avatar
+                var animationBehavior = GetComponent<OvrAvatarAnimationBehavior>();
+                animationBehavior.enabled = true;
+#else
                 _creationInfo.features = CAPI.ovrAvatar2EntityFeatures.Preset_Default;
                 var entityInputManager = OvrAvatarManager.Instance.gameObject.GetComponent<EntityInputManager>();
                 SetBodyTracking(entityInputManager);
+#endif
+
                 var lipSyncInput = FindObjectOfType<OvrAvatarLipSyncContext>();
                 SetLipSync(lipSyncInput);
-                gameObject.name = "LocalAvatar";
             }
             else
             {
-                SetIsLocal(false);
+#if META_AVATAR_SDK_28_OR_NEWER
                 _creationInfo.features = CAPI.ovrAvatar2EntityFeatures.Preset_Remote;
-                gameObject.name = "RemoteAvatar";
+                _creationInfo.features &= ~CAPI.ovrAvatar2EntityFeatures.UseDefaultAnimHierarchy;
+
+                SetInputManager(null);
+                SetFacePoseProvider(null);
+                SetEyePoseProvider(null);
+                SetLipSync(null);
+#else
+                _creationInfo.features = CAPI.ovrAvatar2EntityFeatures.Preset_Remote;
+#endif
             }
         }
 
@@ -192,35 +250,42 @@ namespace Meta.XR.MultiplayerBlocks.Shared
         protected override void OnSkeletonLoaded()
         {
             base.OnSkeletonLoaded();
-            _skeletonLoaded = true;
+            _isSkeletonLoaded = true;
         }
 
         private void Update()
         {
-            if (!_skeletonLoaded || _streamedDataArray.Count <= 0 || IsLocal) return;
-            var firstBytesInList = _streamedDataArray[0];
-            if (firstBytesInList != null)
+            if (!_isSkeletonLoaded || _streamedData == null || IsLocal)
             {
-                //Apply the remote avatar state and smooth the animation
-                ApplyStreamData(firstBytesInList);
-                SetPlaybackTimeDelay(IntervalToSendDataInSec / 2);
+                return;
             }
-            _streamedDataArray.RemoveAt(0);
+
+            if (_streamedData == null)
+            {
+                return;
+            }
+
+            //Apply the remote avatar state and smooth the animation
+            ApplyStreamData(_streamedData);
+            SetPlaybackTimeDelay(_intervalToSendDataInSec / 2);
+            _streamedData = null;
         }
 
         private void LateUpdate()
         {
-            if (!_skeletonLoaded)
+            if (!_isSkeletonLoaded)
             {
                 return;
             }
 
             var elapsedTime = Time.time - _cycleStartTime;
-            if (elapsedTime > IntervalToSendDataInSec)
+            if (elapsedTime < _intervalToSendDataInSec)
             {
-                RecordAndSendStreamDataIfHasAuthority();
-                _cycleStartTime = Time.time;
+                return;
             }
+
+            RecordAndSendStreamDataIfHasAuthority();
+            _cycleStartTime = Time.time;
         }
 
         private void RecordAndSendStreamDataIfHasAuthority()
@@ -230,19 +295,62 @@ namespace Meta.XR.MultiplayerBlocks.Shared
                 return;
             }
 
-            var bytes = RecordStreamData(_avatarBehaviour.ShouldReduceLOD(_avatarCount) ? StreamLOD.Low : streamLOD);
+            var bytes = RecordStreamData(_streamLevel);
             _avatarBehaviour.ReceiveStreamData(bytes);
         }
 
-        public void AddToStreamDataList(byte[] bytes)
+        /// <summary>
+        /// Syncs the current Avatar with the one passed in <paramref name="bytes"/>.
+        /// </summary>
+        /// <param name="bytes">Byte stream containing the serialized avatar state.</param>
+        public void SetStreamData(byte[] bytes)
         {
-            if (_streamedDataArray.Count == MaxBytesToLog)
-            {
-                _streamedDataArray.RemoveAt(_streamedDataArray.Count - 1);
-            }
-
-            _streamedDataArray.Add(bytes);
+            _streamedData = bytes;
         }
+
+#if META_AVATAR_SDK_28_OR_NEWER
+        private void AdjustAvatarLOD(StreamLOD lod)
+        {
+            var avatarLod = GetComponent<AvatarLOD>();
+
+            if (avatarLod != null)
+            {
+                avatarLod.dynamicStreamLod = lod;
+            }
+        }
+#endif
+
+#region IAvatarStreamLOD
+
+        /// <summary>
+        /// Sets the quality level to be used when serializing the Avatar state.
+        /// An implementation of the <see cref="IAvatarStreamConfig"/> interface.
+        /// </summary>
+        public void SetAvatarStreamLOD(AvatarStreamLOD lod)
+        {
+            _streamLevel = lod switch
+            {
+                AvatarStreamLOD.Low => StreamLOD.Low,
+                AvatarStreamLOD.Medium => StreamLOD.Medium,
+                AvatarStreamLOD.High => StreamLOD.High,
+                _ => StreamLOD.Medium
+            };
+
+#if META_AVATAR_SDK_28_OR_NEWER
+            AdjustAvatarLOD(_streamLevel);
+#endif
+        }
+
+        /// <summary>
+        /// Sets the interval at which the Avatar state is synchronized.
+        /// An implementation of the <see cref="IAvatarStreamConfig"/> interface.
+        /// </summary>
+        public void SetAvatarUpdateIntervalInS(float interval)
+        {
+            _intervalToSendDataInSec = interval;
+        }
+
+#endregion
     }
 #endif // META_AVATAR_SDK_DEFINED
 }

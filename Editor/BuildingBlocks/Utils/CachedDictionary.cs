@@ -20,16 +20,12 @@
 
 using System.Collections.Generic;
 using System.Linq;
+using Meta.XR.Editor.Id;
 using UnityEditor;
 using UnityEngine;
 
 namespace Meta.XR.BuildingBlocks.Editor
 {
-    public interface IIdentified
-    {
-        public string Id { get; }
-    }
-
     public class CachedIdDictionary<T>
         where T : ScriptableObject, IIdentified
     {
@@ -84,6 +80,18 @@ namespace Meta.XR.BuildingBlocks.Editor
                 _dictionary.TryGetValue(key, out var value);
                 return value;
             }
+        }
+
+        public bool TryGetValue(string key, out T value)
+        {
+            if (key == null)
+            {
+                value = null;
+                return false;
+            }
+
+            Refresh();
+            return _dictionary.TryGetValue(key, out value);
         }
 
         public IEnumerable<T> Values

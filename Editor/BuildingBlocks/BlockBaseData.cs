@@ -21,15 +21,19 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using Meta.XR.Editor.Id;
 using Meta.XR.Editor.Tags;
 using UnityEngine;
 using UnityEngine.Assertions;
 using UnityEditor;
 using Meta.XR.Editor.UserInterface;
+using Meta.XR.Editor.Settings;
 
 namespace Meta.XR.BuildingBlocks.Editor
 {
-    public abstract class BlockBaseData : ScriptableObject, ITaggable, IIdentified
+    public abstract class BlockBaseData : ScriptableObject, ITaggable, IIdentified, IComparable<BlockBaseData>
     {
         internal static readonly CachedIdDictionary<BlockBaseData> Registry = new();
 
@@ -42,12 +46,13 @@ namespace Meta.XR.BuildingBlocks.Editor
         private static readonly TextureContent DefaultThumbnailTexture = TextureContent.CreateContent("bb_thumb_default.jpg",
             Utils.BuildingBlocksThumbnails);
 
-        private static readonly TextureContent DefaultInternalThumbnailTexture = TextureContent.CreateContent("bb_thumb_internal.jpg",
+        internal static readonly TextureContent DefaultInternalThumbnailTexture = TextureContent.CreateContent("bb_thumb_internal.jpg",
             Utils.BuildingBlocksThumbnails);
 
         [SerializeField] internal string blockName;
         public Overridable<string> BlockName { get; private set; } = new("");
 
+        [TextArea(5, 40)]
         [SerializeField] internal string description;
         public Overridable<string> Description { get; private set; } = new("");
 
@@ -91,31 +96,83 @@ namespace Meta.XR.BuildingBlocks.Editor
                 Tags.Remove(Utils.NewTag);
             }
 
+            if (NewVersionAvailable())
+            {
+                Tags.Add(Utils.NewVersionTag);
+            }
+            else
+            {
+                Tags.Remove(Utils.NewVersionTag);
+            }
+
             Tags.OnValidate();
         }
 
-        private OVRProjectSetupSettingBool _hasSeenBefore;
+        private CustomBool _hasSeenBefore;
+        private CustomInt _hasSeenVersionBefore;
 
         private bool IsNew()
         {
-            _hasSeenBefore ??= new OVRProjectSetupUserSettingBool($"HasSeenBeforeKey_{Id}", false);
+            _hasSeenBefore ??= new UserBool()
+            {
+                Owner = this,
+                Uid = "HasSeenBefore",
+                OldKey = $"OVRProjectSetup.HasSeenBeforeKey_{Id}",
+                Default = false,
+                SendTelemetry = false
+            };
             return !_hasSeenBefore.Value;
+        }
+
+        private bool NewVersionAvailable()
+        {
+            if (_hasSeenBefore is not { Value: true })
+            {
+                // haven't seen, not showing as new version, just new.
+                return false;
+            }
+            _hasSeenVersionBefore ??= new UserInt()
+            {
+                Owner = this,
+                Uid = "HasSeenVersionBefore",
+                Default = 1,
+                SendTelemetry = false
+            };
+            return version > _hasSeenVersionBefore.Value;
         }
 
         internal void MarkAsSeen()
         {
             if (_hasSeenBefore == null || _hasSeenBefore.Value)
             {
+                _hasSeenVersionBefore ??= new UserInt()
+                {
+                    Owner = this,
+                    Uid = "HasSeenVersionBefore",
+                    Default = 1,
+                    SendTelemetry = false
+                };
+                if (_hasSeenVersionBefore.Value != version)
+                {
+                    _hasSeenVersionBefore.SetValue(version);
+                    ValidateTags();
+                }
                 return;
             }
-
-            _hasSeenBefore.Value = true;
+            _hasSeenBefore.SetValue(true);
+            _hasSeenVersionBefore?.SetValue(version);
             ValidateTags();
         }
 
         internal void ResetSeen()
         {
-            _hasSeenBefore.Value = false;
+            _hasSeenBefore.SetValue(false);
+            ValidateTags();
+        }
+
+        internal void ResetVersionSeen()
+        {
+            _hasSeenVersionBefore?.SetValue(1);
             ValidateTags();
         }
         #endregion
@@ -149,20 +206,39 @@ namespace Meta.XR.BuildingBlocks.Editor
 
 
 
-        internal abstract bool CanBeAdded { get; }
+        /// <summary>
+        /// Block can be installed into the scene
+        /// </summary>
+        internal virtual bool IsInstallable => !Utils.IsApplicationPlaying.Invoke();
 
-        internal abstract void AddToProject(GameObject selectedGameObject = null, Action onInstall = null);
+        /// <summary>
+        /// User can try to install the block into the scene
+        /// </summary>
+        /// <remarks>
+        /// Note the difference with <see cref="IsInstallable"/>: it is possible for the user to try
+        /// even though <see cref="IsInstallable"/> is <code>false</code>, the UI may react and propose
+        /// to fix the missing links via a popup.
+        /// We recommend using this property in the front-end instead of <see cref="IsInstallable"/>
+        /// </remarks>
+        internal virtual bool IsInteractable => IsInstallable;
 
-        internal virtual void AddToObjects(List<GameObject> selectedGameObjects)
+        internal abstract Task AddToProject(GameObject selectedGameObject = null, Action onInstall = null);
+
+        internal virtual async Task AddToObjects(List<GameObject> selectedGameObjects)
         {
             foreach (var obj in selectedGameObjects.DefaultIfEmpty())
             {
-                AddToProject(obj);
+                await AddToProject(obj);
             }
         }
 
         internal virtual bool RequireListRefreshAfterInstall => false;
 
         internal virtual bool OverridesInstallRoutine => false;
+        public int CompareTo(BlockBaseData other)
+        {
+            return other == null ? 0 : string.Compare(other.BlockName.Value, BlockName.Value, StringComparison.CurrentCultureIgnoreCase);
+        }
+
     }
 }

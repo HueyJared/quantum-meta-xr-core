@@ -25,6 +25,10 @@ using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
 using static OVRTelemetry;
 
+#if UNITY_EDITOR
+using UnityEditor;
+#endif
+
 internal struct OVRTelemetryMarker : IDisposable
 {
     internal struct OVRTelemetryMarkerState
@@ -54,12 +58,12 @@ internal struct OVRTelemetryMarker : IDisposable
     public OVRTelemetryMarker(
         int markerId,
         int instanceKey = OVRPlugin.Qpl.DefaultInstanceKey,
-        long timestampMs = OVRPlugin.Qpl.AutoSetTimestampMs)
+        long timestampMs = OVRPlugin.Qpl.AutoSetTimestampMs, string joindId = null)
         : this(
             OVRTelemetry.Client,
             markerId,
             instanceKey,
-            timestampMs)
+            timestampMs, joindId)
     {
     }
 
@@ -67,14 +71,15 @@ internal struct OVRTelemetryMarker : IDisposable
         TelemetryClient client,
         int markerId,
         int instanceKey = OVRPlugin.Qpl.DefaultInstanceKey,
-        long timestampMs = OVRPlugin.Qpl.AutoSetTimestampMs)
+        long timestampMs = OVRPlugin.Qpl.AutoSetTimestampMs,
+        string joinId = null)
     {
         MarkerId = markerId;
         InstanceKey = instanceKey;
         _client = client;
         State = new OVRTelemetryMarkerState(false, OVRPlugin.Qpl.ResultType.Success);
 
-        _client.MarkerStart(markerId, instanceKey, timestampMs);
+        _client.MarkerStart(markerId, instanceKey, timestampMs, joinId);
     }
 
     public OVRTelemetryMarker SetResult(OVRPlugin.Qpl.ResultType result)
@@ -85,48 +90,143 @@ internal struct OVRTelemetryMarker : IDisposable
 
     public OVRTelemetryMarker AddAnnotation(string annotationKey, string annotationValue)
     {
+        if (string.IsNullOrEmpty(annotationKey))
+        {
+            return this;
+        }
+
+        annotationValue ??= string.Empty;
+
         _client.MarkerAnnotation(MarkerId, annotationKey, annotationValue, InstanceKey);
         return this;
     }
 
     public OVRTelemetryMarker AddAnnotation(string annotationKey, bool annotationValue)
     {
+        if (string.IsNullOrEmpty(annotationKey))
+        {
+            return this;
+        }
+
         _client.MarkerAnnotation(MarkerId, annotationKey, annotationValue, InstanceKey);
         return this;
     }
 
     public OVRTelemetryMarker AddAnnotation(string annotationKey, double annotationValue)
     {
+        if (string.IsNullOrEmpty(annotationKey))
+        {
+            return this;
+        }
+
         _client.MarkerAnnotation(MarkerId, annotationKey, annotationValue, InstanceKey);
         return this;
     }
 
     public OVRTelemetryMarker AddAnnotation(string annotationKey, long annotationValue)
     {
+        if (string.IsNullOrEmpty(annotationKey))
+        {
+            return this;
+        }
+
         _client.MarkerAnnotation(MarkerId, annotationKey, annotationValue, InstanceKey);
         return this;
     }
 
     public unsafe OVRTelemetryMarker AddAnnotation(string annotationKey, byte** annotationValues, int count)
     {
+        if (string.IsNullOrEmpty(annotationKey))
+        {
+            return this;
+        }
+
         _client.MarkerAnnotation(MarkerId, annotationKey, annotationValues, count, InstanceKey);
         return this;
+    }
+
+    public unsafe OVRTelemetryMarker AddAnnotation(string annotationKey, ReadOnlySpan<long> annotationValues)
+    {
+        fixed (long* ptr = annotationValues)
+        {
+            return AddAnnotation(annotationKey, ptr, annotationValues.Length);
+        }
     }
 
     public unsafe OVRTelemetryMarker AddAnnotation(string annotationKey, long* annotationValues, int count)
     {
+        if (string.IsNullOrEmpty(annotationKey))
+        {
+            return this;
+        }
+
         _client.MarkerAnnotation(MarkerId, annotationKey, annotationValues, count, InstanceKey);
         return this;
+    }
+
+    public unsafe OVRTelemetryMarker AddAnnotation<T>(string annotationKey, ReadOnlySpan<T> annotationValues) where T : unmanaged, Enum
+    {
+        // If the underlying type is already a long or ulong, we can just cast it.
+        var underlyingType = Enum.GetUnderlyingType(typeof(T));
+        if (underlyingType == typeof(long) || underlyingType == typeof(ulong))
+        {
+            fixed (T* values = annotationValues)
+            {
+                return AddAnnotation(annotationKey, (long*)values, annotationValues.Length);
+            }
+        }
+
+        // Otherwise, we need to make a copy.
+        var longs = new NativeArray<long>(annotationValues.Length, Allocator.Temp);
+        try
+        {
+            for (var i = 0; i < annotationValues.Length; i++)
+            {
+                longs[i] = UnsafeUtility.EnumToInt(annotationValues[i]);
+            }
+
+            return AddAnnotation(annotationKey, (long*)longs.GetUnsafeReadOnlyPtr(), longs.Length);
+        }
+        finally
+        {
+            longs.Dispose();
+        }
+    }
+
+    public unsafe OVRTelemetryMarker AddAnnotation(string annotationKey, ReadOnlySpan<double> annotationValues)
+    {
+        fixed (double* ptr = annotationValues)
+        {
+            return AddAnnotation(annotationKey, ptr, annotationValues.Length);
+        }
     }
 
     public unsafe OVRTelemetryMarker AddAnnotation(string annotationKey, double* annotationValues, int count)
     {
+        if (string.IsNullOrEmpty(annotationKey))
+        {
+            return this;
+        }
+
         _client.MarkerAnnotation(MarkerId, annotationKey, annotationValues, count, InstanceKey);
         return this;
     }
 
+    public unsafe OVRTelemetryMarker AddAnnotation(string annotationKey, ReadOnlySpan<OVRPlugin.Bool> annotationValues)
+    {
+        fixed (OVRPlugin.Bool* ptr = annotationValues)
+        {
+            return AddAnnotation(annotationKey, ptr, annotationValues.Length);
+        }
+    }
+
     public unsafe OVRTelemetryMarker AddAnnotation(string annotationKey, OVRPlugin.Bool* annotationValues, int count)
     {
+        if (string.IsNullOrEmpty(annotationKey))
+        {
+            return this;
+        }
+
         _client.MarkerAnnotation(MarkerId, annotationKey, annotationValues, count, InstanceKey);
         return this;
     }
@@ -145,13 +245,25 @@ internal struct OVRTelemetryMarker : IDisposable
     private static bool? _isBatchMode;
     private static bool IsBatchMode => _isBatchMode ??= Application.isBatchMode;
 
+    private const string TelemetryEnabledKey = "OVRTelemetry.TelemetryEnabled";
+
+    private bool GetOVRTelemetryConsent()
+    {
+        const bool defaultTelemetryStatus = false;
+#if !UNITY_EDITOR
+        return defaultTelemetryStatus;
+#else
+        return EditorPrefs.GetBool(TelemetryEnabledKey, defaultTelemetryStatus);
+#endif
+    }
+
     public OVRTelemetryMarker Send()
     {
 
         AddAnnotation(OVRTelemetryConstants.OVRManager.AnnotationTypes.ProjectName, ApplicationIdentifier);
         AddAnnotation(OVRTelemetryConstants.OVRManager.AnnotationTypes.ProjectGuid, OVRRuntimeSettings.Instance.TelemetryProjectGuid);
-        AddAnnotation(OVRTelemetryConstants.OVRManager.AnnotationTypes.EngineVersion, UnityVersion);
         AddAnnotation(OVRTelemetryConstants.OVRManager.AnnotationTypes.BatchMode, IsBatchMode);
+        AddAnnotation(OVRTelemetryConstants.OVRManager.AnnotationTypes.ProcessorType, SystemInfo.processorType);
 
         State = new OVRTelemetryMarkerState(true, Result);
         _client.MarkerEnd(MarkerId, Result, InstanceKey);

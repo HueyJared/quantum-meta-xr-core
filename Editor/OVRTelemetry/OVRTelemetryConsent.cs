@@ -19,62 +19,27 @@
  */
 
 using System;
-using UnityEditor;
-using UnityEngine;
+using static OVRPlugin;
 
 internal static class OVRTelemetryConsent
 {
     public static Action<bool> OnTelemetrySet;
-    private const string HasSentConsentEventKey = "OVRTelemetry.HasSentConsentEvent";
-    private const string TelemetryEnabledKey = "OVRTelemetry.TelemetryEnabled";
-
-    private static bool HasSentConsentEvent
+    public static bool ShareAdditionalData
     {
-        get => EditorPrefs.GetBool(HasSentConsentEventKey, false);
-        set => EditorPrefs.SetBool(HasSentConsentEventKey, value);
+        get => UnifiedConsent.GetUnifiedConsent() is true;
+        private set => UnifiedConsent.SaveUnifiedConsent(value);
     }
 
-    public static bool TelemetryEnabled
+    public static void SetTelemetryEnabled(bool enabled)
     {
-        get
-        {
-            const bool defaultTelemetryStatus = false;
-
-            return EditorPrefs.GetBool(TelemetryEnabledKey, defaultTelemetryStatus);
-        }
-
-        private set => EditorPrefs.SetBool(TelemetryEnabledKey, value);
-    }
-
-    public static bool HasSetTelemetryEnabled => EditorPrefs.HasKey(TelemetryEnabledKey);
-
-    public static void SetTelemetryEnabled(bool enabled, OVRTelemetryConstants.OVRManager.ConsentOrigins origin)
-    {
-        TelemetryEnabled = enabled;
-        OVRPlugin.SetDeveloperTelemetryConsent(enabled ? OVRPlugin.Bool.True : OVRPlugin.Bool.False);
-        OVRPlugin.Qpl.SetConsent(enabled ? OVRPlugin.Bool.True : OVRPlugin.Bool.False);
-        SendConsentEvent(origin);
+        SetLibrariesConsent(enabled);
+        ShareAdditionalData = enabled;
         OnTelemetrySet?.Invoke(enabled);
     }
 
-    public static void SendConsentEvent(OVRTelemetryConstants.OVRManager.ConsentOrigins origin)
+    public static void SetLibrariesConsent(bool enabled)
     {
-        if (HasSentConsentEvent && origin != OVRTelemetryConstants.OVRManager.ConsentOrigins.Settings)
-        {
-            return;
-        }
-
-        if (!HasSetTelemetryEnabled)
-        {
-            return;
-        }
-
-
-        OVRTelemetry.Start(OVRTelemetryConstants.OVRManager.MarkerId.Consent)
-            .AddAnnotation(OVRTelemetryConstants.OVRManager.AnnotationTypes.Origin, origin.ToString())
-            .SetResult(TelemetryEnabled ? OVRPlugin.Qpl.ResultType.Success : OVRPlugin.Qpl.ResultType.Fail)
-            .Send();
-
-        HasSentConsentEvent = true;
+        SetDeveloperTelemetryConsent(enabled ? Bool.True : Bool.False);
+        Qpl.SetConsent(enabled ? Bool.True : Bool.False);
     }
 }

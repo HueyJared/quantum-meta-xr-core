@@ -20,6 +20,7 @@
 
 using System;
 using System.Collections.Generic;
+using UnityEngine;
 
 /// <summary>
 /// Descriptive labels of the <see cref="OVRAnchor"/>, as a list of enum values.
@@ -27,10 +28,15 @@ using System.Collections.Generic;
 /// <remarks>
 /// This component can be accessed from an <see cref="OVRAnchor"/> that supports it by calling
 /// <see cref="OVRAnchor.GetComponent{T}"/> from the anchor.
+///
+/// The semantic labels comonent is part of the Meta Quest Scene Model. Read more at
+/// [Scene Overview](https://developer.oculus.com/documentation/unity/unity-scene-overview/).
 /// </remarks>
 /// <seealso cref="Labels"/>
 public readonly partial struct OVRSemanticLabels : IOVRAnchorComponent<OVRSemanticLabels>, IEquatable<OVRSemanticLabels>
 {
+    private static char[] _semanticLabelsBuffer;
+
     /// <summary>
     /// An enum that contains all possible classification values.
     /// </summary>
@@ -57,10 +63,10 @@ public readonly partial struct OVRSemanticLabels : IOVRAnchorComponent<OVRSemant
     internal const string DeprecationMessage = "String-based labels are deprecated (v65). Please use the equivalent enum-based methods.";
 
     /// <summary>
-    /// Semantic Labels. Please use <see cref="GetClassifications"/> instead.
+    /// \deprecated Semantic Labels. Please use <see cref="GetClassifications"/> instead.
     /// </summary>
     /// <returns>
-    /// <para>Comma-separated values in one <see cref="string"/></para>
+    /// <para>Returns comma-separated values in one <see cref="string"/></para>
     /// </returns>
     /// <exception cref="Exception">If it fails to get the semantic labels</exception>
     [Obsolete(DeprecationMessage)]
@@ -73,9 +79,7 @@ public readonly partial struct OVRSemanticLabels : IOVRAnchorComponent<OVRSemant
                 throw new Exception("Could not Get Semantic Labels");
             }
 
-#pragma warning disable CS0618 // Type or member is obsolete
             return OVRSemanticClassification.ValidateAndUpgradeLabels(labels);
-#pragma warning restore CS0618 // Type or member is obsolete
         }
     }
 
@@ -84,59 +88,80 @@ public readonly partial struct OVRSemanticLabels : IOVRAnchorComponent<OVRSemant
     /// </summary>
     public void GetClassifications(ICollection<Classification> classifications)
     {
+        if (!OVRPlugin.GetSpaceSemanticLabelsNonAlloc(Handle, ref _semanticLabelsBuffer, out int length))
+            throw new Exception("Could not Get Semantic Labels");
+
         classifications.Clear();
-#pragma warning disable CS0618 // Type or member is obsolete
-        FromApiString(Labels, classifications);
-#pragma warning restore CS0618 // Type or member is obsolete
+        FromApiString(new ReadOnlySpan<char>(_semanticLabelsBuffer, 0, length), classifications);
+
+        // upgrade any labels
+        //  - desk -> table is no longer performed
+        //  - if invisible_wall_face, must contain wall_face
+        var hasInvisibleWallFace = classifications.Contains(Classification.InvisibleWallFace);
+        var hasWallFace = classifications.Contains(Classification.WallFace);
+        if (hasInvisibleWallFace && !hasWallFace)
+            classifications.Add(Classification.WallFace);
     }
 
-    /// <summary>
-    /// Convert a single string label into a Classification.
-    /// Be aware: unsupported labels are always OTHER (including deprecated DESK).
-    /// </summary>
-    internal static Classification FromApiLabel(string singleLabel)
+    // Convert a single label into a Classification.
+    // NOTE: unsupported labels are always OTHER (including deprecated DESK).
+    internal static Classification FromApiLabel(ReadOnlySpan<char> singleLabel)
     {
-        return singleLabel switch
-        {
-            "FLOOR" => Classification.Floor,
-            "CEILING" => Classification.Ceiling,
-            "WALL_FACE" => Classification.WallFace,
-            "COUCH" => Classification.Couch,
-            "DOOR_FRAME" => Classification.DoorFrame,
-            "WINDOW_FRAME" => Classification.WindowFrame,
-            "OTHER" => Classification.Other,
-            "STORAGE" => Classification.Storage,
-            "BED" => Classification.Bed,
-            "SCREEN" => Classification.Screen,
-            "LAMP" => Classification.Lamp,
-            "PLANT" => Classification.Plant,
-            "TABLE" => Classification.Table,
-            "WALL_ART" => Classification.WallArt,
-            "INVISIBLE_WALL_FACE" => Classification.InvisibleWallFace,
-            "GLOBAL_MESH" => Classification.SceneMesh,
-            _ => Classification.Other,
-        };
+        if (singleLabel.SequenceEqual("FLOOR")) return Classification.Floor;
+        if (singleLabel.SequenceEqual("CEILING")) return Classification.Ceiling;
+        if (singleLabel.SequenceEqual("WALL_FACE")) return Classification.WallFace;
+        if (singleLabel.SequenceEqual("COUCH")) return Classification.Couch;
+        if (singleLabel.SequenceEqual("DOOR_FRAME")) return Classification.DoorFrame;
+        if (singleLabel.SequenceEqual("WINDOW_FRAME")) return Classification.WindowFrame;
+        if (singleLabel.SequenceEqual("OTHER")) return Classification.Other;
+        if (singleLabel.SequenceEqual("STORAGE")) return Classification.Storage;
+        if (singleLabel.SequenceEqual("BED")) return Classification.Bed;
+        if (singleLabel.SequenceEqual("SCREEN")) return Classification.Screen;
+        if (singleLabel.SequenceEqual("LAMP")) return Classification.Lamp;
+        if (singleLabel.SequenceEqual("PLANT")) return Classification.Plant;
+        if (singleLabel.SequenceEqual("TABLE")) return Classification.Table;
+        if (singleLabel.SequenceEqual("WALL_ART")) return Classification.WallArt;
+        if (singleLabel.SequenceEqual("INVISIBLE_WALL_FACE")) return Classification.InvisibleWallFace;
+        if (singleLabel.SequenceEqual("GLOBAL_MESH")) return Classification.SceneMesh;
+
+        Debug.LogWarning($"Unknown classification: {singleLabel.ToString()}");
+        return Classification.Other;
     }
 
-    /// <summary>
-    /// Converts a comma separated list of labels into a list of Classifications.
-    /// </summary>
-    internal static void FromApiString(string apiLabels, ICollection<Classification> classifications)
+    // Converts a comma separated list of labels into a list of Classifications.
+    internal static void FromApiString(ReadOnlySpan<char> apiLabels, ICollection<Classification> classifications)
     {
-        var labels = apiLabels.Split(',');
-        foreach (var label in labels)
+        // we avoid string.Split(',') because of allocations
+        // and because the input is restricted by OpenXR
+        var from = 0;
+        int to;
+        while ((to = IndexOf(apiLabels, ',', from)) != -1)
         {
+            AddLabel(apiLabels.Slice(from, to - from), classifications);
+            from = to + 1;
+        }
+        if (from < apiLabels.Length)
+            AddLabel(apiLabels.Slice(from), classifications);
+
+        void AddLabel(ReadOnlySpan<char> label, ICollection<Classification> labels)
+        {
+            // skip any labels we no longer support
 #pragma warning disable CS0618 // Type or member is obsolete
-            // skip previously deprecated labels
-            if (label == OVRSceneManager.Classification.Desk) continue;
+            if (!label.SequenceEqual(OVRSceneManager.Classification.Desk))
+                labels.Add(FromApiLabel(label));
 #pragma warning restore CS0618 // Type or member is obsolete
-            classifications.Add(FromApiLabel(label));
+        }
+
+        int IndexOf(ReadOnlySpan<char> s, char c, int start)
+        {
+            for (var i = start; i < s.Length; i++)
+                if (s[i] == c)
+                    return i;
+            return -1;
         }
     }
 
-    /// <summary>
-    /// Convert a single classification into an API label.
-    /// </summary>
+    // Convert a single classification into an API label.
     internal static string ToApiLabel(Classification classification) =>
         classification switch
         {
@@ -161,10 +186,7 @@ public readonly partial struct OVRSemanticLabels : IOVRAnchorComponent<OVRSemant
 #pragma warning restore CS0618, CS0612 // Type or member is obsolete
         };
 
-    /// <summary>
-    /// Convert a list of classifications into a comma-separated string.
-    /// Null returns the empty string.
-    /// </summary>
+    // Convert a list of classifications into a comma-separated string. Null returns the empty string.
     internal static string ToApiString(IReadOnlyList<Classification> classifications)
     {
         if (classifications == null) return string.Empty;
@@ -172,7 +194,10 @@ public readonly partial struct OVRSemanticLabels : IOVRAnchorComponent<OVRSemant
         using (new OVRObjectPool.ListScope<string>(out var labels))
         {
             foreach (var classification in classifications)
+            {
                 labels.Add(ToApiLabel(classification));
+            }
+
             return string.Join(',', labels);
         }
     }

@@ -23,6 +23,7 @@ using UnityEditor;
 using UnityEngine;
 using static Meta.XR.Editor.UserInterface.Styles.Constants;
 using static Meta.XR.Editor.UserInterface.Styles.Colors;
+using static Meta.XR.Editor.UserInterface.Styles.GUIStylesContainer;
 
 namespace Meta.XR.Editor.Tags
 {
@@ -38,18 +39,6 @@ namespace Meta.XR.Editor.Tags
 
         public class GUIStylesContainer
         {
-            public class ColorStates
-            {
-                public Color Normal;
-                public Color Hover;
-                public Color Active;
-
-                public Color GetColor(bool active, bool hover)
-                {
-                    return hover ? Hover : active ? Active : Normal;
-                }
-            }
-
             public readonly GUIStyle TagIcon = new GUIStyle(EditorStyles.miniLabel)
             {
                 padding = new RectOffset(Padding, Padding, MiniPadding, MiniPadding),
@@ -112,11 +101,65 @@ namespace Meta.XR.Editor.Tags
 
             };
 
+            public readonly GUIStyle TagStyleInline = new GUIStyle(EditorStyles.miniLabel)
+            {
+                margin = new RectOffset(MiniPadding, MiniPadding, Padding, MiniPadding),
+                padding = new RectOffset(Margin, Margin, MiniPadding, MiniPadding),
+
+                wordWrap = false,
+                stretchWidth = false,
+                fixedHeight = 18,
+                fontSize = 10,
+                fontStyle = FontStyle.Bold,
+                normal =
+                {
+                    textColor = OffWhite,
+                    background = Contents.TagBackground.GUIContent.image as Texture2D
+                },
+                hover =
+                {
+                    textColor = Color.white,
+                    background = Contents.TagBackground.GUIContent.image as Texture2D
+                },
+                border = new RectOffset(6, 6, 6, 6)
+            };
+
+            public readonly GUIStyle TagStyleInlinedWithIcon = new GUIStyle(EditorStyles.miniLabel)
+            {
+                margin = new RectOffset(MiniPadding, MiniPadding, Padding, MiniPadding),
+                wordWrap = false,
+                stretchWidth = false,
+                fixedHeight = 18,
+                fontSize = 10,
+                fontStyle = FontStyle.Bold,
+                normal =
+                {
+                    textColor = OffWhite,
+                    background = Contents.TagBackground.GUIContent.image as Texture2D
+                },
+                hover =
+                {
+                    textColor = Color.white,
+                    background = Contents.TagBackground.GUIContent.image as Texture2D
+                },
+                border = new RectOffset(6, 6, 6, 6),
+                padding = new RectOffset(18 + Padding, Padding, MiniPadding, MiniPadding)
+
+            };
+
             public readonly ColorStates TagOverlayBackgroundColors = new ColorStates()
             {
                 Normal = CharcoalGraySemiTransparent,
                 Hover = DarkGraySemiTransparent,
                 Active = CharcoalGraySemiTransparent
+            };
+
+            public readonly GUIStyle FilterByTagGroup = new GUIStyle()
+            {
+                margin = new RectOffset(0, 0, 0, 0),
+                padding = new RectOffset(0, 0, 0, 0),
+                stretchWidth = false,
+                stretchHeight = false
             };
         }
 

@@ -43,11 +43,16 @@
 #warning Either "Oculus XR Plugin" or "OpenXR Plugin" must be installed for the project to run properly on Oculus/Meta XR Devices. Please install one of them through "XR Plug-in Management" settings, or Package Manager.
 #endif
 
+#if UNITY_Y_FLIP_FIX_2021 || UNITY_Y_FLIP_FIX_2022 || UNITY_Y_FLIP_FIX_6
+#define UNITY_Y_FLIP_FIX
+#endif
+
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using UnityEngine;
+using UnityEngine.Serialization;
 #if UNITY_EDITOR
 using UnityEditor;
 #endif
@@ -72,11 +77,20 @@ using UnityEngine.XR.Management;
 using UnityEngine.Rendering.Universal;
 #endif
 
+#if USING_XR_SDK_OCULUS
+using Unity.XR.Oculus;
+#endif
+
 using Settings = UnityEngine.XR.XRSettings;
 using Node = UnityEngine.XR.XRNode;
 
 /// <summary>
-/// Configuration data for Oculus virtual reality.
+/// OVRManager is the main interface to the Meta Quest system and is added to the [OVRCameraRig prefab](https://developer.oculus.com/documentation/unity/unity-add-camera-rig/).
+/// It is a singleton that exposes the core Meta XR SDK functionality to Unity, and includes helper
+/// functions that use the stored Meta variables to help configure the system behavior of Meta Quest.
+/// If you are not using OVRCameraRig, you can also add OVRManager to your own game object. It should
+/// only be added once.
+/// For more information, see the Configure Settings section in [Add Camera Rig Using OVRCameraRig](https://developer.oculus.com/documentation/unity/unity-add-camera-rig/#configure-settings).
 /// </summary>
 [HelpURL("https://developer.oculus.com/documentation/unity/unity-add-camera-rig/#configure-settings")]
 public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfiguration
@@ -94,6 +108,7 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         EyeLevel = OVRPlugin.TrackingOrigin.EyeLevel,
         FloorLevel = OVRPlugin.TrackingOrigin.FloorLevel,
         Stage = OVRPlugin.TrackingOrigin.Stage,
+        Stationary = OVRPlugin.TrackingOrigin.Stationary,
     }
 
     public enum EyeTextureFormat
@@ -141,9 +156,15 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         Oculus_Quest_2 = OVRPlugin.SystemHeadset.Oculus_Quest_2,
         Meta_Quest_Pro = OVRPlugin.SystemHeadset.Meta_Quest_Pro,
         Meta_Quest_3 = OVRPlugin.SystemHeadset.Meta_Quest_3,
-        Placeholder_12 = OVRPlugin.SystemHeadset.Placeholder_12,
+        Meta_Quest_3S = OVRPlugin.SystemHeadset.Meta_Quest_3S,
         Placeholder_13 = OVRPlugin.SystemHeadset.Placeholder_13,
         Placeholder_14 = OVRPlugin.SystemHeadset.Placeholder_14,
+        Placeholder_15 = OVRPlugin.SystemHeadset.Placeholder_15,
+        Placeholder_16 = OVRPlugin.SystemHeadset.Placeholder_16,
+        Placeholder_17 = OVRPlugin.SystemHeadset.Placeholder_17,
+        Placeholder_18 = OVRPlugin.SystemHeadset.Placeholder_18,
+        Placeholder_19 = OVRPlugin.SystemHeadset.Placeholder_19,
+        Placeholder_20 = OVRPlugin.SystemHeadset.Placeholder_20,
 
         // PC headsets
         Rift_DK1 = OVRPlugin.SystemHeadset.Rift_DK1,
@@ -155,9 +176,21 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         Oculus_Link_Quest_2 = OVRPlugin.SystemHeadset.Oculus_Link_Quest_2,
         Meta_Link_Quest_Pro = OVRPlugin.SystemHeadset.Meta_Link_Quest_Pro,
         Meta_Link_Quest_3 = OVRPlugin.SystemHeadset.Meta_Link_Quest_3,
-        PC_Placeholder_4105 = OVRPlugin.SystemHeadset.PC_Placeholder_4105,
+        Meta_Link_Quest_3S = OVRPlugin.SystemHeadset.Meta_Link_Quest_3S,
         PC_Placeholder_4106 = OVRPlugin.SystemHeadset.PC_Placeholder_4106,
-        PC_Placeholder_4107 = OVRPlugin.SystemHeadset.PC_Placeholder_4107
+        PC_Placeholder_4107 = OVRPlugin.SystemHeadset.PC_Placeholder_4107,
+        PC_Placeholder_4108 = OVRPlugin.SystemHeadset.PC_Placeholder_4108,
+        PC_Placeholder_4109 = OVRPlugin.SystemHeadset.PC_Placeholder_4109,
+        PC_Placeholder_4110 = OVRPlugin.SystemHeadset.PC_Placeholder_4110,
+        PC_Placeholder_4111 = OVRPlugin.SystemHeadset.PC_Placeholder_4111,
+        PC_Placeholder_4112 = OVRPlugin.SystemHeadset.PC_Placeholder_4112,
+        PC_Placeholder_4113 = OVRPlugin.SystemHeadset.PC_Placeholder_4113,
+    }
+
+    public enum SystemHeadsetTheme
+    {
+        Dark,
+        Light
     }
 
     public enum XRDevice
@@ -199,6 +232,7 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         ConformingToController,
         Natural,
     }
+
 
     public interface EventListener
     {
@@ -372,7 +406,6 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
 
 
 
-
     /// <summary>
     /// Occurs when a passthrough layer has been rendered and presented on the HMD screen for the first time after being restarted.
     /// </summary>
@@ -381,8 +414,24 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
     /// </remarks>
     public static event Action<int> PassthroughLayerResumed;
 
+    /// <summary>
+    /// Occurs when the system's boundary visibility has been changed
+    /// </summary>
+    /// <remarks>
+    /// @params (OVRPlugin.BoundaryVisibility newBoundaryVisibility)
+    /// </remarks>
+    public static event Action<OVRPlugin.BoundaryVisibility> BoundaryVisibilityChanged;
 
 
+    /// <summary>
+    /// Occurs when there is a change happening to a tracking origin, such as a recenter.
+    /// @params (TrackingOrigin trackingOrigin, OVRPose? poseInPreviousSpace)
+    /// </summary>
+    /// <remarks>
+    /// The new pose of the tracking origin is provided with respect to the previous space.
+    /// This can be null when no previous space/tracking origin was defined.
+    /// </remarks>
+    public static event Action<TrackingOrigin, OVRPose?> TrackingOriginChangePending;
 
     /// <summary>
     /// Occurs when Health & Safety Warning is dismissed.
@@ -393,9 +442,10 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
     public static event Action HSWDismissed;
 #pragma warning restore
 
-    private static bool _isHmdPresentCached = false;
+    private static int _isHmdPresentCacheFrame = -1;
     private static bool _isHmdPresent = false;
     private static bool _wasHmdPresent = false;
+
 
 
     /// <summary>
@@ -405,19 +455,13 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
     {
         get
         {
-            if (!_isHmdPresentCached)
+            // Caching to ensure that IsHmdPresent() is called only once per frame
+            if (_isHmdPresentCacheFrame != Time.frameCount)
             {
-                _isHmdPresentCached = true;
+                _isHmdPresentCacheFrame = Time.frameCount;
                 _isHmdPresent = OVRNodeStateProperties.IsHmdPresent();
             }
-
             return _isHmdPresent;
-        }
-
-        private set
-        {
-            _isHmdPresentCached = true;
-            _isHmdPresent = value;
         }
     }
 
@@ -504,12 +548,6 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
 
     [Header("Performance/Quality")]
     /// <summary>
-    /// If true, Unity will use the optimal antialiasing level for quality/performance on the current hardware.
-    /// </summary>
-    [Tooltip("If true, Unity will use the optimal antialiasing level for quality/performance on the current hardware.")]
-    public bool useRecommendedMSAALevel = true;
-
-    /// <summary>
     /// If true, both eyes will see the same image, rendered from the center eye pose, saving performance.
     /// </summary>
     [SerializeField]
@@ -578,19 +616,43 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
     }
 
     [SerializeField]
+    [HideInInspector]
     [Tooltip("Enable Dynamic Resolution. This will allocate render buffers to maxDynamicResolutionScale size and " +
              "will change the viewport to adapt performance. Mobile only.")]
-    public bool enableDynamicResolution = false;
+    private bool _enableDynamicResolution = false;
+    public bool enableDynamicResolution
+    {
+        get { return _enableDynamicResolution; }
+        set
+        {
+            _enableDynamicResolution = value;
 
-    [SerializeField]
-    [Tooltip("Minimum scaling factor used when dynamic resolution is enabled.")]
-    [RangeAttribute(0.7f, 1.3f)]
+#if USING_XR_SDK_OPENXR && UNITY_ANDROID
+            OVRPlugin.SetExternalLayerDynresEnabled(value ? OVRPlugin.Bool.True : OVRPlugin.Bool.False);
+#endif
+        }
+    }
+
+    [HideInInspector]
     public float minDynamicResolutionScale = 1.0f;
+    [HideInInspector]
+    public float maxDynamicResolutionScale = 1.0f;
 
     [SerializeField]
-    [Tooltip("Maximum scaling factor used when dynamic resolution is enabled.")]
-    [RangeAttribute(0.7f, 1.3f)]
-    public float maxDynamicResolutionScale = 1.0f;
+    [HideInInspector]
+    public float quest2MinDynamicResolutionScale = 0.7f;
+
+    [SerializeField]
+    [HideInInspector]
+    public float quest2MaxDynamicResolutionScale = 1.3f;
+
+    [SerializeField]
+    [HideInInspector]
+    public float quest3MinDynamicResolutionScale = 0.7f;
+
+    [SerializeField]
+    [HideInInspector]
+    public float quest3MaxDynamicResolutionScale = 1.6f;
 
     private const int _pixelStepPerFrame = 32;
 
@@ -677,11 +739,22 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
 
     /// <summary>
     /// The TCP listening port of Oculus Profiler Service, which will be activated in Debug/Developerment builds
-    /// When the app is running on editor or device, open "Tools/Oculus/Oculus Profiler Panel" to view the realtime system metrics
+    /// When the app is running on editor or device, open "Meta/Tools/(Deprecated) Oculus Profiler Panel" to view the realtime system metrics
     /// </summary>
     public int profilerTcpPort = OVRSystemPerfMetrics.TcpListeningPort;
 
-#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+    /// <summary>
+    /// If premultipled alpha blending is used for the eye fov layer.
+    /// Useful for changing how the eye fov layer blends with underlays.
+    /// </summary>
+    [HideInInspector]
+    public static bool eyeFovPremultipliedAlphaModeEnabled
+    {
+        get { return OVRPlugin.eyeFovPremultipliedAlphaModeEnabled; }
+        set { OVRPlugin.eyeFovPremultipliedAlphaModeEnabled = value; }
+    }
+
+#if UNITY_EDITOR || UNITY_STANDALONE_WIN || UNITY_ANDROID
     /// <summary>
     /// If true, the MixedRealityCapture properties will be displayed
     /// </summary>
@@ -720,17 +793,6 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
     /// </summary>
     [HideInInspector, Tooltip("Extra visible layers")]
     public LayerMask extraVisibleLayers;
-
-    /// <summary>
-    /// If premultipled alpha blending is used for the eye fov layer.
-    /// Useful for changing how the eye fov layer blends with underlays.
-    /// </summary>
-    [HideInInspector]
-    public static bool eyeFovPremultipliedAlphaModeEnabled
-    {
-        get { return OVRPlugin.eyeFovPremultipliedAlphaModeEnabled; }
-        set { OVRPlugin.eyeFovPremultipliedAlphaModeEnabled = value; }
-    }
 
     /// <summary>
     /// Whether MRC should dynamically update the culling mask using the Main Camera's culling mask, extraHiddenLayers, and extraVisibleLayers
@@ -1177,7 +1239,27 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
                               "Passthrough layers can only be used if passthrough is enabled.")]
     public bool isInsightPassthroughEnabled = false;
 
+    /// <summary>
+    /// The desired state for the Guardian boundary visibility. The system may
+    /// ignore a request to suppress the boundary visibility if deemed necessary.
+    /// </summary>
+    /// <remarks>
+    /// If Passthrough has been initialized, then an attempt will be made
+    /// every frame to update the boundary state if different from the
+    /// system state. It is important to therefore keep this variable aligned
+    /// with the state of your Passthrough layers (e.g. set boundary suppression
+    /// to false when disabling the <see cref="OVRPassthroughLayer"/>, and set boundary
+    /// suppression to true only when the layer is active).
+    /// </remarks>
+    [HideInInspector] public bool shouldBoundaryVisibilityBeSuppressed = false;
 
+    /// <summary>
+    /// The system state of the Guardian boundary visibility.
+    /// </summary>
+    public bool isBoundaryVisibilitySuppressed { get; private set; } = false;
+
+    // boundary logging helper to avoid spamming
+    private bool _updateBoundaryLogOnce = false;
 
 
 
@@ -1601,6 +1683,39 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
     }
 
     /// <summary>
+    /// Get the system headset theme.
+    /// This feature is only supported on Android-based devices.
+    /// It will return dark (the default theme) on other devices.
+    /// </summary>
+    public static SystemHeadsetTheme systemHeadsetTheme
+    {
+        get { return GetSystemHeadsetTheme(); }
+    }
+
+    private static bool _isSystemHeadsetThemeCached = false;
+    private static SystemHeadsetTheme _cachedSystemHeadsetTheme = SystemHeadsetTheme.Dark;
+
+    static private SystemHeadsetTheme GetSystemHeadsetTheme()
+    {
+        if (!_isSystemHeadsetThemeCached)
+        {
+#if UNITY_ANDROID
+            const int UI_MODE_NIGHT_MASK = 0x30;
+            const int UI_MODE_NIGHT_NO = 0x10;
+            AndroidJavaClass unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+            AndroidJavaObject currentActivity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");
+            AndroidJavaObject currentResources = currentActivity.Call<AndroidJavaObject>("getResources");
+            AndroidJavaObject currentConfiguration = currentResources.Call<AndroidJavaObject>("getConfiguration");
+            int uiMode = currentConfiguration.Get<int>("uiMode");
+            int currentUIMode = uiMode & UI_MODE_NIGHT_MASK;
+            _cachedSystemHeadsetTheme = currentUIMode == UI_MODE_NIGHT_NO ? SystemHeadsetTheme.Light : SystemHeadsetTheme.Dark;
+#endif // UNITY_ANDROID
+            _isSystemHeadsetThemeCached = true;
+        }
+        return _cachedSystemHeadsetTheme;
+    }
+
+    /// <summary>
     /// Sets the Color Scale and Offset which is commonly used for effects like fade-to-black.
     /// In our compositor, once a given frame is rendered, warped, and ready to be displayed, we then multiply
     /// each pixel by colorScale and add it to colorOffset, whereby newPixel = oldPixel * colorScale + colorOffset.
@@ -1662,21 +1777,37 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         Camera mainCamera = FindMainCamera();
         if (enabled)
         {
-            m_CachedDepthTextureMode = mainCamera.depthTextureMode;
-            mainCamera.depthTextureMode |= (DepthTextureMode.MotionVectors | DepthTextureMode.Depth);
-
-            m_AppSpaceTransform = mainCamera.transform.parent;
+            if (mainCamera != null)
+            {
+                PrepareCameraForSpaceWarp(mainCamera);
+                m_lastSpaceWarpCamera = new WeakReference<Camera>(mainCamera);
+            }
         }
         else
         {
-            mainCamera.depthTextureMode = m_CachedDepthTextureMode;
+            Camera lastSpaceWarpCamera;
+            if (mainCamera != null && m_lastSpaceWarpCamera != null && m_lastSpaceWarpCamera.TryGetTarget(out lastSpaceWarpCamera) && lastSpaceWarpCamera == mainCamera)
+            {
+                // Restore the depth texture mode only if we're disabling space warp on the same camera we enabled it on.
+                mainCamera.depthTextureMode = m_CachedDepthTextureMode;
+            }
+
             m_AppSpaceTransform = null;
+            m_lastSpaceWarpCamera = null;
         }
 
         SetSpaceWarp_Internal(enabled);
         m_SpaceWarpEnabled = enabled;
     }
 
+    private static void PrepareCameraForSpaceWarp(Camera camera)
+    {
+        m_CachedDepthTextureMode = camera.depthTextureMode;
+        camera.depthTextureMode |= (DepthTextureMode.MotionVectors | DepthTextureMode.Depth);
+        m_AppSpaceTransform = camera.transform.parent;
+    }
+
+    protected static WeakReference<Camera> m_lastSpaceWarpCamera;
     protected static bool m_SpaceWarpEnabled;
     protected static Transform m_AppSpaceTransform;
     protected static DepthTextureMode m_CachedDepthTextureMode;
@@ -1706,7 +1837,7 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
     [Header("Tracking")]
     [SerializeField]
     [Tooltip("Defines the current tracking origin type.")]
-    private OVRManager.TrackingOrigin _trackingOriginType = OVRManager.TrackingOrigin.EyeLevel;
+    private OVRManager.TrackingOrigin _trackingOriginType = OVRManager.TrackingOrigin.FloorLevel;
 
     /// <summary>
     /// Defines the current tracking origin type.
@@ -1724,7 +1855,10 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         set
         {
             if (!isHmdPresent)
+            {
+                _trackingOriginType = value;
                 return;
+            }
 
             OVRPlugin.TrackingOrigin newOrigin = (OVRPlugin.TrackingOrigin)value;
 
@@ -1742,24 +1876,43 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
                 {
                     mode = TrackingOriginModeFlags.Device;
                 }
+#if UNITY_OPENXR_1_9_0
+                else if (newOrigin == OVRPlugin.TrackingOrigin.FloorLevel)
+                {
+                    // Unity OpenXR Plugin defines Floor as Floor with Recentering on
+                    mode = TrackingOriginModeFlags.Floor;
+                    OpenXRSettings.SetAllowRecentering(true);
+                }
+                else if (newOrigin == OVRPlugin.TrackingOrigin.Stage)
+                {
+                    // Unity OpenXR Plugin defines Stage as Floor with Recentering off
+                    mode = TrackingOriginModeFlags.Floor;
+                    OpenXRSettings.SetAllowRecentering(false);
+                }
+#else
                 else if (newOrigin == OVRPlugin.TrackingOrigin.FloorLevel || newOrigin == OVRPlugin.TrackingOrigin.Stage)
                 {
                     mode = TrackingOriginModeFlags.Floor; // Stage in OpenXR
                 }
-                else
+#endif
+
+                // if the tracking origin mode is unsupported in OpenXR, we set the origin via OVRPlugin
+                if (mode != TrackingOriginModeFlags.Unknown)
                 {
-                    Debug.LogError("Unable to map TrackingOrigin {0} in Unity OpenXR");
+                    bool success = GetCurrentInputSubsystem().TrySetTrackingOriginMode(mode);
+                    if (!success)
+                    {
+                        Debug.LogError($"Unable to set TrackingOrigin {mode} to Unity Input Subsystem");
+                    }
+                    else
+                    {
+                        _trackingOriginType = value;
+#if UNITY_OPENXR_PLUGIN_1_11_0_OR_NEWER
+                        OpenXRSettings.RefreshRecenterSpace();
+#endif
+                    }
+                    return;
                 }
-                bool success = GetCurrentInputSubsystem().TrySetTrackingOriginMode(mode);
-                if (!success)
-                {
-                    Debug.LogError("Unable to set TrackingOrigin {0} to Unity Input Subsystem");
-                }
-                else
-                {
-                    _trackingOriginType = value;
-                }
-                return;
             }
 #endif
 
@@ -1912,7 +2065,7 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         get { return OVRPlugin.nativeSDKVersion; }
     }
 
-#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_ANDROID
+#if UNITY_EDITOR || UNITY_STANDALONE_WIN || UNITY_ANDROID
     private static bool MixedRealityEnabledFromCmd()
     {
         var args = System.Environment.GetCommandLineArgs();
@@ -2011,6 +2164,16 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
     }
 #endif
 
+    public static int MaxDynamicResolutionVersion = 1;
+    [SerializeField]
+    [HideInInspector]
+    public int dynamicResolutionVersion = 0;
+
+    private void Reset()
+    {
+        dynamicResolutionVersion = MaxDynamicResolutionVersion;
+    }
+
     public static bool OVRManagerinitialized = false;
 
     private void InitOVRManager()
@@ -2043,7 +2206,8 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         if (OVRPlugin.version < OVRPlugin.wrapperVersion)
         {
             Debug.LogWarning(versionMessage);
-            Debug.LogWarning("You are using an old version of OVRPlugin. Some features may not work correctly. Please use 'Oculus/Tools/OVR Utilities Plugin' menu to upgrade.");
+            Debug.LogWarning("You are using an old version of OVRPlugin. Some features may not work correctly. " +
+                             "You will be prompted to restart the Editor for any OVRPlugin changes.");
         }
         else
         {
@@ -2209,13 +2373,10 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         OVRPlugin.occlusionMesh = true;
 #endif
 
-        if (launchSimultaneousHandsControllersOnStartup)
+        // Inform the plugin of multimodal mode
+        if (!OVRPlugin.SetSimultaneousHandsAndControllersEnabled(launchSimultaneousHandsControllersOnStartup))
         {
-            // Inform the plugin that multimodal mode is enabled
-            if (!OVRPlugin.SetSimultaneousHandsAndControllersEnabled(true))
-            {
-                Debug.Log("Failed to set multimodal hands and controllers mode!");
-            }
+            Debug.Log("Failed to set multimodal hands and controllers mode!");
         }
 
         if (isInsightPassthroughEnabled)
@@ -2236,14 +2397,73 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
             OVRPlugin.localDimming = _localDimming;
         }
 
+        UpdateDynamicResolutionVersion();
+
+        switch (systemHeadsetType)
+        {
+            case SystemHeadsetType.Oculus_Quest_2:
+            case SystemHeadsetType.Meta_Quest_Pro:
+                minDynamicResolutionScale = quest2MinDynamicResolutionScale;
+                maxDynamicResolutionScale = quest2MaxDynamicResolutionScale;
+                break;
+            default:
+                minDynamicResolutionScale = quest3MinDynamicResolutionScale;
+                maxDynamicResolutionScale = quest3MaxDynamicResolutionScale;
+                break;
+        }
+
 #if USING_XR_SDK && UNITY_ANDROID
+// Dynamic resolution in the Unity OpenXR plugin is only supported on package versions 3.4.1 on Unity 2021 and 4.3.1 on Unity 2022 and up.
+#if (USING_XR_SDK_OCULUS || (USING_XR_SDK_OPENXR && UNITY_Y_FLIP_FIX))
         if (enableDynamicResolution)
         {
+#if USING_XR_SDK_OPENXR
+            OVRPlugin.SetExternalLayerDynresEnabled(enableDynamicResolution ? OVRPlugin.Bool.True : OVRPlugin.Bool.False);
+#endif
+
             XRSettings.eyeTextureResolutionScale = maxDynamicResolutionScale;
 #if USING_URP
             if (GraphicsSettings.currentRenderPipeline is UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset urpPipelineAsset)
                 urpPipelineAsset.renderScale = maxDynamicResolutionScale;
 #endif
+        }
+#endif
+#endif
+
+        InitializeBoundary();
+
+        if (OVRPlugin.HandSkeletonVersion != runtimeSettings.HandSkeletonVersion)
+        {
+            OVRPlugin.SetHandSkeletonVersion(runtimeSettings.HandSkeletonVersion);
+        }
+        Debug.Log($"[OVRManager] Current hand skeleton version is {OVRPlugin.HandSkeletonVersion}");
+
+#if UNITY_OPENXR_PLUGIN_1_11_0_OR_NEWER
+        var openXrSettings = OpenXRSettings.Instance;
+        if (openXrSettings != null)
+        {
+            var subsampledFeature = openXrSettings.GetFeature<MetaXRSubsampledLayout>();
+            var spaceWarpFeature = openXrSettings.GetFeature<MetaXRSpaceWarp>();
+
+            bool subsampledOn = false;
+            if (subsampledFeature != null)
+                subsampledOn = subsampledFeature.enabled;
+
+            bool spaceWarpOn = false;
+            if (spaceWarpFeature != null)
+                spaceWarpOn = spaceWarpFeature.enabled;
+
+            Debug.Log(string.Format("OpenXR Meta Quest Runtime Settings:\nDepth Submission Mode - {0}\nRendering Mode - {1}\nOptimize Buffer Discards - {2}\nSymmetric Projection - {3}\nSubsampled Layout - {4}\nSpace Warp - {5}",
+                    openXrSettings.depthSubmissionMode, openXrSettings.renderMode, openXrSettings.optimizeBufferDiscards, openXrSettings.symmetricProjection, subsampledOn, spaceWarpOn));
+        }
+#endif
+#if OCULUS_XR_PLUGIN_4_3_0_OR_NEWER
+        var oculusLoader = XRGeneralSettings.Instance.Manager.activeLoader as OculusLoader;
+        if (oculusLoader != null)
+        {
+            var oculusSettings = oculusLoader.GetSettings();
+            Debug.Log(string.Format("Oculus XR Runtime Settings:\nDepth Submission - {0}\nFoveated Rendering Method - {1}\nOptimize Buffer Discards - {2}\nSymmetric Projection - {3}\nSubsampled Layout - {4}\nSpace Warp - {5}\nLate Latching - {6}\nLow Overhead Mode - {7}",
+                    oculusSettings.DepthSubmission, oculusSettings.FoveatedRenderingMethod, oculusSettings.OptimizeBufferDiscards, oculusSettings.SymmetricProjection, oculusSettings.SubsampledLayout, oculusSettings.SpaceWarp, oculusSettings.LateLatching, oculusSettings.LowOverheadMode));
         }
 #endif
 
@@ -2284,7 +2504,6 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
 
     private void Awake()
     {
-
 #if !USING_XR_SDK
         //For legacy, we should initialize OVRManager in all cases.
         //For now, in XR SDK, only initialize if OVRPlugin is initialized.
@@ -2345,7 +2564,7 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
     {
         if (s_displaySubsystems == null)
             s_displaySubsystems = new List<XRDisplaySubsystem>();
-        SubsystemManager.GetInstances(s_displaySubsystems);
+        SubsystemManager.GetSubsystems(s_displaySubsystems);
         if (s_displaySubsystems.Count > 0)
             return s_displaySubsystems[0];
         return null;
@@ -2368,7 +2587,7 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
     {
         if (s_inputSubsystems == null)
             s_inputSubsystems = new List<XRInputSubsystem>();
-        SubsystemManager.GetInstances(s_inputSubsystems);
+        SubsystemManager.GetSubsystems(s_inputSubsystems);
         if (s_inputSubsystems.Count > 0)
             return s_inputSubsystems[0];
         return null;
@@ -2403,14 +2622,28 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         }
 #endif
 
-#if !OCULUS_XR_3_3_0_OR_NEWER || UNITY_2020
+#if !USING_XR_SDK_OPENXR && (!OCULUS_XR_3_3_0_OR_NEWER || !UNITY_2021_1_OR_NEWER)
         if (enableDynamicResolution && SystemInfo.graphicsDeviceType == GraphicsDeviceType.Vulkan)
         {
-            Debug.LogError("Vulkan Dynamic Resolution is not supported on your current build version. Ensure you are on Unity 2021+ with Oculus XR plugin v3.3.0+");
+            Debug.LogError("Vulkan Dynamic Resolution is not supported on your current build version. Ensure you are on Unity 2021+ with the Oculus XR plugin v3.3.0+ or the Unity OpenXR plugin v1.12.1+");
             enableDynamicResolution = false;
         }
 #endif
 
+#if USING_XR_SDK_OPENXR && !UNITY_Y_FLIP_FIX
+        if (enableDynamicResolution)
+        {
+#if UNITY_2021
+            Debug.LogError("Dynamic Resolution is not supported on your current build version. Ensure you are using Unity 2021.3.45f1 or greater.");
+#elif UNITY_2022
+            Debug.LogError("Dynamic Resolution is not supported on your current build version. Ensure you are using Unity 2022.3.49f1 or greater.");
+#elif UNITY_6000_0_OR_NEWER
+            Debug.LogError("Dynamic Resolution is not supported on your current build version. Ensure you are using Unity 6000.0.25f1 or greater.");
+#endif
+
+            enableDynamicResolution = false;
+        }
+#endif
 
 #if UNITY_EDITOR
         if (_scriptsReloaded)
@@ -2434,6 +2667,8 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
 
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.isPlaying = false;
+            // do an early return to avoid calling the rest of the Update() logic.
+            return;
 #else
             Application.Quit();
 #endif
@@ -2445,15 +2680,44 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
             OVRPlugin.Sizei recommendedResolution;
             if (OVRPlugin.GetEyeLayerRecommendedResolution(out recommendedResolution))
             {
-                // Don't scale up or down more than a certain number of pixels per frame to avoid submitting a viewport that has disabled tiles.
-                recommendedResolution.w = Math.Max(recommendedResolution.w,
-                    (int)(Settings.eyeTextureWidth * XRSettings.renderViewportScale) - _pixelStepPerFrame);
-                recommendedResolution.w = Math.Min(recommendedResolution.w,
-                    (int)(Settings.eyeTextureWidth * XRSettings.renderViewportScale) + _pixelStepPerFrame);
+                OVRPlugin.Sizei currentScaledResolution = new OVRPlugin.Sizei {
+                    w = (int)(XRSettings.eyeTextureWidth * XRSettings.renderViewportScale),
+                    h = (int)(XRSettings.eyeTextureHeight * XRSettings.renderViewportScale)
+                };
 
-                float scalingFactor = recommendedResolution.w / (float)Settings.eyeTextureWidth;
-                scalingFactor = Math.Max(scalingFactor, minDynamicResolutionScale / maxDynamicResolutionScale);
-                scalingFactor = Math.Min(scalingFactor, 1.0f);
+                // Don't scale up or down more than a certain number of pixels per frame to avoid submitting a viewport that has disabled tiles.
+                recommendedResolution.w = Mathf.Clamp(recommendedResolution.w,
+                    currentScaledResolution.w - _pixelStepPerFrame,
+                    currentScaledResolution.w + _pixelStepPerFrame);
+                recommendedResolution.h = Mathf.Clamp(recommendedResolution.h,
+                    currentScaledResolution.h - _pixelStepPerFrame,
+                    currentScaledResolution.h + _pixelStepPerFrame);
+
+                OVRPlugin.Sizei minResolution = new OVRPlugin.Sizei {
+                    w = (int)(XRSettings.eyeTextureWidth * minDynamicResolutionScale / maxDynamicResolutionScale),
+                    h = (int)(XRSettings.eyeTextureHeight * minDynamicResolutionScale / maxDynamicResolutionScale)
+                };
+
+                int targetWidth = Mathf.Clamp(recommendedResolution.w, minResolution.w, XRSettings.eyeTextureWidth);
+                int targetHeight = Mathf.Clamp(recommendedResolution.h, minResolution.h, XRSettings.eyeTextureHeight);
+
+                float scalingFactorX = targetWidth / (float)Settings.eyeTextureWidth;
+                float scalingFactorY = targetHeight / (float)Settings.eyeTextureHeight;
+
+                // Scaling factor is a single floating point value.
+                // Try to determine which scaling factor produces the recommended resolution.
+                float scalingFactor;
+                if ((int)(scalingFactorX * (float)Settings.eyeTextureHeight) == targetHeight) {
+                    // scalingFactorX will produce the recommended resolution for both width and height.
+                    scalingFactor = scalingFactorX;
+                } else if ((int)(scalingFactorY * (float)Settings.eyeTextureWidth) == targetWidth) {
+                    // scalingFactorY will produce the recommended resolution for both width and height.
+                    scalingFactor = scalingFactorY;
+                } else {
+                    // otherwise, use the smaller of the two to make sure we don't exceed the the recommended
+                    // resolution size.
+                    scalingFactor = Mathf.Min(scalingFactorX, scalingFactorY);
+                }
 
                 XRSettings.renderViewportScale = scalingFactor;
                 ScalableBufferManager.ResizeBuffers(scalingFactor, scalingFactor);
@@ -2466,6 +2730,13 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
             OVRManager.display.RecenterPose();
         }
 
+#if !UNITY_OPENXR_1_9_0
+        if (OVRPlugin.UnityOpenXR.Enabled && _trackingOriginType == OVRManager.TrackingOrigin.FloorLevel)
+        {
+            Debug.LogWarning("Floor Level tracking origin is unsupported on this OpenXR Plugin version. Falling back to Stage tracking origin. Please update the OpenXR Plugin to use Floor tracking origin.");
+            _trackingOriginType = OVRManager.TrackingOrigin.Stage;
+        }
+#endif
         if (trackingOriginType != _trackingOriginType)
             trackingOriginType = _trackingOriginType;
 
@@ -2476,40 +2747,6 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         OVRPlugin.useIPDInPositionTracking = useIPDInPositionTracking;
 
         // Dispatch HMD events.
-
-        isHmdPresent = OVRNodeStateProperties.IsHmdPresent();
-
-        int currentMsaaLevel = 0;
-#if USING_URP
-        var renderPipeline = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
-        if (renderPipeline != null)
-        {
-            currentMsaaLevel = renderPipeline.msaaSampleCount;
-        }
-        else
-#endif
-        {
-            currentMsaaLevel = QualitySettings.antiAliasing;
-        }
-
-        if (useRecommendedMSAALevel && currentMsaaLevel != display.recommendedMSAALevel)
-        {
-            Debug.Log("The current MSAA level is " + QualitySettings.antiAliasing +
-                      ", but the recommended MSAA level is " + display.recommendedMSAALevel +
-                      ". Switching to the recommended level.");
-
-#if USING_URP
-            if (renderPipeline != null)
-            {
-                renderPipeline.msaaSampleCount = display.recommendedMSAALevel;
-            }
-            else
-#endif
-            {
-                QualitySettings.antiAliasing = display.recommendedMSAALevel;
-            }
-        }
-
         if (monoscopic != _monoscopic)
         {
             monoscopic = _monoscopic;
@@ -2742,6 +2979,9 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         {
             OVRPlugin.UpdateInBatchMode();
         }
+
+        // disable head pose update when xrSession is invisible
+        OVRPlugin.SetTrackingPoseEnabledForInvisibleSession(false);
 #endif
 
         if (_readOnlyControllerDrivenHandPosesType != controllerDrivenHandPosesType)
@@ -2764,7 +3004,6 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
             }
         }
 
-
         if (_readOnlyWideMotionModeHandPosesEnabled != wideMotionModeHandPosesEnabled)
         {
             _readOnlyWideMotionModeHandPosesEnabled = wideMotionModeHandPosesEnabled;
@@ -2781,9 +3020,9 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
 #endif
 
         UpdateInsightPassthrough(isInsightPassthroughEnabled);
+        UpdateBoundary();
 
     }
-
 
     private void UpdateHMDEvents()
     {
@@ -2819,7 +3058,7 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
                     SpaceSetComponentStatusComplete?.Invoke(data.RequestId, data.Result >= 0, data.Space, data.Uuid,
                         data.ComponentType, data.Enabled != 0);
 
-                    OVRTask.GetExisting<bool>(data.RequestId).SetResult(data.Result >= 0);
+                    OVRTask.SetResult(data.RequestId, data.Result >= 0);
                     OVRAnchor.OnSpaceSetComponentStatusComplete(data);
                     break;
                 }
@@ -2859,7 +3098,7 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
                     var result = data.Result >= 0;
                     OVRAnchor.OnSpaceEraseComplete(data);
                     SpaceEraseComplete?.Invoke(data.RequestId, result, data.Uuid, data.Location);
-                    OVRTask.GetExisting<bool>(data.RequestId).SetResult(result);
+                    OVRTask.SetResult(data.RequestId, result);
                     break;
                 }
                 case OVRPlugin.EventType.SpaceShareResult:
@@ -2882,6 +3121,12 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
                     SpaceListSaveComplete?.Invoke(data.RequestId, (OVRSpatialAnchor.OperationResult)data.Result);
                     break;
                 }
+                case OVRPlugin.EventType.SpaceShareToGroupsComplete:
+                {
+                    var data = eventDataBuffer.MarshalEntireStructAs<OVRDeserialize.ShareSpacesToGroupsCompleteData>();
+                    OVRAnchor.OnShareAnchorsToGroupsComplete(data.RequestId, data.Result);
+                    break;
+                }
                 case OVRPlugin.EventType.SceneCaptureComplete:
                 {
                     var data =
@@ -2892,7 +3137,68 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
                 }
 
                 break;
+                case OVRPlugin.EventType.ColocationSessionStartAdvertisementComplete:
+                {
+                    var data = eventDataBuffer
+                        .MarshalEntireStructAs<OVRDeserialize.StartColocationSessionAdvertisementCompleteData>();
+                    OVRColocationSession.OnColocationSessionStartAdvertisementComplete(data.RequestId, data.Result, data.AdvertisementUuid);
+                    break;
+                }
 
+                case OVRPlugin.EventType.ColocationSessionStopAdvertisementComplete:
+                {
+                    var data = eventDataBuffer
+                        .MarshalEntireStructAs<OVRDeserialize.StopColocationSessionAdvertisementCompleteData>();
+                    OVRColocationSession.OnColocationSessionStopAdvertisementComplete(data.RequestId, data.Result);
+                    break;
+                }
+
+                case OVRPlugin.EventType.ColocationSessionStartDiscoveryComplete:
+                {
+                    var data =
+                        eventDataBuffer.MarshalEntireStructAs<OVRDeserialize.StartColocationSessionDiscoveryCompleteData>();
+                    OVRColocationSession.OnColocationSessionStartDiscoveryComplete(data.RequestId, data.Result);
+                    break;
+                }
+
+                case OVRPlugin.EventType.ColocationSessionStopDiscoveryComplete:
+                {
+                    var data =
+                        eventDataBuffer.MarshalEntireStructAs<OVRDeserialize.StopColocationSessionDiscoveryCompleteData>();
+                    OVRColocationSession.OnColocationSessionStopDiscoveryComplete(
+                        data.RequestId,
+                        data.Result);
+                    break;
+                }
+                case OVRPlugin.EventType.ColocationSessionDiscoveryResult:
+                {
+                    unsafe
+                    {
+                        var data = eventDataBuffer
+                            .MarshalEntireStructAs<OVRDeserialize.ColocationSessionDiscoveryResultData>();
+
+                        OVRColocationSession.OnColocationSessionDiscoveryResult(
+                            data.RequestId,
+                            data.AdvertisementUuid,
+                            data.AdvertisementMetadataCount,
+                            data.AdvertisementMetadata);
+                    }
+
+                    break;
+                }
+                case OVRPlugin.EventType.ColocationSessionAdvertisementComplete:
+                {
+                    var data = eventDataBuffer
+                        .MarshalEntireStructAs<OVRDeserialize.ColocationSessionAdvertisementCompleteData>();
+                    OVRColocationSession.OnColocationSessionAdvertisementComplete(data.RequestId, data.Result);
+                    break;
+                }
+                case OVRPlugin.EventType.ColocationSessionDiscoveryComplete:
+                {
+                    var data = eventDataBuffer.MarshalEntireStructAs<OVRDeserialize.ColocationSessionDiscoveryCompleteData>();
+                    OVRColocationSession.OnColocationSessionDiscoveryComplete(data.RequestId, data.Result);
+                    break;
+                }
                 case OVRPlugin.EventType.SpaceDiscoveryComplete:
                 {
                     var data = OVRDeserialize.ByteArrayToStructure<OVRDeserialize.SpaceDiscoveryCompleteData>(
@@ -2923,7 +3229,6 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
                     OVRTask.SetResult(data.RequestId, OVRResult.From(data.Result));
                     break;
                 }
-
                 case OVRPlugin.EventType.PassthroughLayerResumed:
                 {
                     if (PassthroughLayerResumed != null)
@@ -2937,6 +3242,38 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
                     }
                     break;
                 }
+                case OVRPlugin.EventType.BoundaryVisibilityChanged:
+                {
+                    var data = OVRDeserialize.ByteArrayToStructure<OVRDeserialize.BoundaryVisibilityChangedData>(
+                        eventDataBuffer.EventData);
+                    BoundaryVisibilityChanged?.Invoke(data.BoundaryVisibility);
+                    isBoundaryVisibilitySuppressed = data.BoundaryVisibility == OVRPlugin.BoundaryVisibility.Suppressed;
+                    break;
+                }
+                case OVRPlugin.EventType.CreateDynamicObjectTrackerResult:
+                {
+                    var data = eventDataBuffer.MarshalEntireStructAs<OVRDeserialize.CreateDynamicObjectTrackerResultData>();
+                    OVRTask.SetResult(
+                        OVRTask.GetId(data.Tracker, data.EventType),
+                        OVRResult<ulong, OVRPlugin.Result>.From(data.Tracker, data.Result));
+                    break;
+                }
+                case OVRPlugin.EventType.SetDynamicObjectTrackedClassesResult:
+                {
+                    var data = eventDataBuffer.MarshalEntireStructAs<OVRDeserialize.SetDynamicObjectTrackedClassesResultData>();
+                    OVRTask.SetResult(
+                        OVRTask.GetId(data.Tracker, data.EventType),
+                        OVRResult<OVRPlugin.Result>.From(data.Result));
+                    break;
+                }
+                case OVRPlugin.EventType.ReferenceSpaceChangePending:
+                {
+                    var data = eventDataBuffer.MarshalEntireStructAs<OVRDeserialize.EventDataReferenceSpaceChangePending>();
+                    TrackingOriginChangePending?.Invoke(
+                        (TrackingOrigin)data.ReferenceSpaceType,
+                        data.PoseValid == OVRPlugin.Bool.True ? data.PoseInPreviousSpace.ToOVRPose() : null);
+                    break;
+                }
                 default:
                     foreach (var listener in eventListeners)
                     {
@@ -2946,6 +3283,19 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
                     break;
             }
         }
+    }
+
+    public void UpdateDynamicResolutionVersion()
+    {
+        if (dynamicResolutionVersion == 0)
+        {
+            quest2MinDynamicResolutionScale = minDynamicResolutionScale;
+            quest2MaxDynamicResolutionScale = maxDynamicResolutionScale;
+            quest3MinDynamicResolutionScale = minDynamicResolutionScale;
+            quest3MaxDynamicResolutionScale = maxDynamicResolutionScale;
+        }
+
+        dynamicResolutionVersion = MaxDynamicResolutionVersion;
     }
 
 
@@ -3038,12 +3388,32 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
 
         if (m_SpaceWarpEnabled)
         {
-            if (m_AppSpaceTransform != null)
+            Camera currentMainCamera = FindMainCamera();
+
+            if (currentMainCamera != null)
             {
-                SetAppSpacePosition(m_AppSpaceTransform.position.x, m_AppSpaceTransform.position.y,
-                    m_AppSpaceTransform.position.z);
-                SetAppSpaceRotation(m_AppSpaceTransform.rotation.x, m_AppSpaceTransform.rotation.y,
-                    m_AppSpaceTransform.rotation.z, m_AppSpaceTransform.rotation.w);
+                Camera lastSpaceWarpCamera = null;
+                if (m_lastSpaceWarpCamera != null)
+                {
+                    m_lastSpaceWarpCamera.TryGetTarget(out lastSpaceWarpCamera);
+                }
+                if (currentMainCamera != lastSpaceWarpCamera)
+                {
+                    Debug.Log("Main camera changed. Updating new camera for space warp.");
+
+                    // If a camera is changed while space warp is still enabled, there is some setup we have to do
+                    // to make sure space warp works properly such as setting the depth texture mode.
+                    PrepareCameraForSpaceWarp(currentMainCamera);
+                    m_lastSpaceWarpCamera = new WeakReference<Camera>(currentMainCamera);
+                }
+
+                var pos = m_AppSpaceTransform.position;
+                var rot = m_AppSpaceTransform.rotation;
+
+                // Strange behavior may occur with non-uniform scale
+                var scale = m_AppSpaceTransform.lossyScale;
+                SetAppSpacePosition(pos.x / scale.x, pos.y / scale.y, pos.z / scale.z);
+                SetAppSpaceRotation(rot.x, rot.y, rot.z, rot.w);
             }
             else
             {
@@ -3366,6 +3736,57 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
 
     private static PassthroughCapabilities _passthroughCapabilities;
 
+    private void InitializeBoundary()
+    {
+        var result = OVRPlugin.GetBoundaryVisibility(out var boundaryVisibility);
+        if (result == OVRPlugin.Result.Success)
+        {
+            isBoundaryVisibilitySuppressed = boundaryVisibility == OVRPlugin.BoundaryVisibility.Suppressed;
+        }
+        else if (result == OVRPlugin.Result.Failure_Unsupported || result == OVRPlugin.Result.Failure_NotYetImplemented)
+        {
+            isBoundaryVisibilitySuppressed = false;
+            shouldBoundaryVisibilityBeSuppressed = false;
+        }
+        else
+        {
+            Debug.LogWarning("Could not retrieve initial boundary visibility state. " +
+                             "Defaulting to not suppressed.");
+            isBoundaryVisibilitySuppressed = false;
+        }
+    }
+
+    private void UpdateBoundary()
+    {
+        // will repeat the request as long as Passthrough is setup and
+        // the desired state != actual state of the boundary
+        if (shouldBoundaryVisibilityBeSuppressed == isBoundaryVisibilitySuppressed)
+            return;
+
+        var ptSupported = PassthroughInitializedOrPending(
+            _passthroughInitializationState.Value) && isInsightPassthroughEnabled;
+        if (!ptSupported)
+            return;
+
+        var desiredVisibility = shouldBoundaryVisibilityBeSuppressed
+            ? OVRPlugin.BoundaryVisibility.Suppressed
+            : OVRPlugin.BoundaryVisibility.NotSuppressed;
+
+        var result = OVRPlugin.RequestBoundaryVisibility(desiredVisibility);
+        if (result == OVRPlugin.Result.Warning_BoundaryVisibilitySuppressionNotAllowed)
+        {
+            if (!_updateBoundaryLogOnce)
+            {
+                _updateBoundaryLogOnce = true;
+                Debug.LogWarning("Cannot suppress boundary visibility as it's required to be on.");
+            }
+        }
+        else if (result == OVRPlugin.Result.Success)
+        {
+            _updateBoundaryLogOnce = false;
+            isBoundaryVisibilitySuppressed = shouldBoundaryVisibilityBeSuppressed;
+        }
+    }
 
     /// <summary>
     /// Checks whether simultaneous hands and controllers is currently supported by the system.
@@ -3385,8 +3806,10 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
     }
 
     /// <summary>
-    /// Specify if Insight Passthrough should be enabled.
-    /// Passthrough layers can only be used if passthrough is enabled.
+    /// This class is used by <see cref="OVRManager.GetPassthroughCapabilities()"/> to report on Passthrough
+    /// capabilities provided by the system.
+    /// Use it to configure various passthrough color mapping techniques, e.g. color LUTs. See
+    /// [Color Mapping Techniques](https://developer.oculus.com/documentation/unity/unity-customize-passthrough-color-mapping/) for more details.
     /// </summary>
     public class PassthroughCapabilities
     {
@@ -3396,12 +3819,14 @@ public partial class OVRManager : MonoBehaviour, OVRMixedRealityCaptureConfigura
         public bool SupportsPassthrough { get; }
 
         /// <summary>
-        /// Indicates that the system can show Passthrough with realistic colors.
+        /// Indicates that the system can show Passthrough with realistic colors. If 'false', then the system
+        /// either supports the basic grayscale passthrough, or doesn't support passthrough at all.
         /// </summary>
         public bool SupportsColorPassthrough { get; }
 
         /// <summary>
-        /// Maximum color LUT resolution supported by the system.
+        /// Maximum color LUT resolution supported by the system. Use it together with the <see cref="OVRPassthroughLayer.SetColorLut(OVRPassthroughColorLut, float)"/>
+        /// method to apply a color LUT to a <see cref="OVRPassthroughLayer"/> component.
         /// </summary>
         public uint MaxColorLutResolution { get; }
 

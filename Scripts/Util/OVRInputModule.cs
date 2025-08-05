@@ -96,6 +96,10 @@ namespace UnityEngine.EventSystems
         private Vector2 m_LastMousePosition;
         private Vector2 m_MousePosition;
 
+        // track which objects we already clicked this frame
+        // to avoid reclicking the same object over and over.
+        protected HashSet<GameObject> _objectsHitThisFrame = new HashSet<GameObject>();
+
         protected OVRInputModule()
         {
         }
@@ -394,34 +398,40 @@ namespace UnityEngine.EventSystems
 
                 // Debug.Log("Pressed: " + newPressed);
 
-                float time = Time.unscaledTime;
-
-                if (newPressed == pointerEvent.lastPress)
+                // Prevent triggering multiple clicks on the same object on the same frame.
+                if (!_objectsHitThisFrame.Contains(newPressed))
                 {
-                    var diffTime = time - pointerEvent.clickTime;
-                    if (diffTime < 0.3f)
-                        ++pointerEvent.clickCount;
+                    _objectsHitThisFrame.Add(newPressed);
+
+                    float time = Time.unscaledTime;
+
+                    if (newPressed == pointerEvent.lastPress)
+                    {
+                        var diffTime = time - pointerEvent.clickTime;
+                        if (diffTime < 0.3f)
+                            ++pointerEvent.clickCount;
+                        else
+                            pointerEvent.clickCount = 1;
+
+                        pointerEvent.clickTime = time;
+                    }
                     else
+                    {
                         pointerEvent.clickCount = 1;
+                    }
+
+                    pointerEvent.pointerPress = newPressed;
+                    pointerEvent.rawPointerPress = currentOverGo;
 
                     pointerEvent.clickTime = time;
+
+                    // Save the drag handler as well
+                    pointerEvent.pointerDrag = ExecuteEvents.GetEventHandler<IDragHandler>(currentOverGo);
+
+                    if (pointerEvent.pointerDrag != null)
+                        ExecuteEvents.Execute(pointerEvent.pointerDrag, pointerEvent,
+                            ExecuteEvents.initializePotentialDrag);
                 }
-                else
-                {
-                    pointerEvent.clickCount = 1;
-                }
-
-                pointerEvent.pointerPress = newPressed;
-                pointerEvent.rawPointerPress = currentOverGo;
-
-                pointerEvent.clickTime = time;
-
-                // Save the drag handler as well
-                pointerEvent.pointerDrag = ExecuteEvents.GetEventHandler<IDragHandler>(currentOverGo);
-
-                if (pointerEvent.pointerDrag != null)
-                    ExecuteEvents.Execute(pointerEvent.pointerDrag, pointerEvent,
-                        ExecuteEvents.initializePotentialDrag);
             }
 
             // PointerUp notification
@@ -476,7 +486,7 @@ namespace UnityEngine.EventSystems
         /// it takes MouseState as a parameter, allowing it to be used for both Gaze and Mouse
         /// pointerss.
         /// </summary>
-        private void ProcessMouseEvent(MouseState mouseData)
+        protected void ProcessMouseEvent(MouseState mouseData)
         {
             var pressed = mouseData.AnyPressesThisFrame();
             var released = mouseData.AnyReleasesThisFrame();
@@ -524,7 +534,7 @@ namespace UnityEngine.EventSystems
 
             // Handle controllers / hands if we have them. If not, fallback to tracking the gaze cursor.
             bool hadActiveInputSource = false;
-            for (int i = _trackedInputSources.Count - 1; i >= 0; i-- )
+            for (int i = _trackedInputSources.Count - 1; i >= 0; i--)
             {
                 if (_trackedInputSources[i].IsActive())
                 {
@@ -539,6 +549,8 @@ namespace UnityEngine.EventSystems
                 // Process gaze event.
                 ProcessMouseEvent(GetMouseStateFromRaycast(rayTransform));
             }
+
+            _objectsHitThisFrame.Clear();
 #if !UNITY_ANDROID
             ProcessMouseEvent(GetCanvasPointerData());
 #endif
@@ -643,7 +655,7 @@ namespace UnityEngine.EventSystems
         /// <summary>
         /// For RectTransform, calculate it's normal in world space
         /// </summary>
-        static Vector3 GetRectTransformNormal(RectTransform rectTransform)
+        protected static Vector3 GetRectTransformNormal(RectTransform rectTransform)
         {
             Vector3[] corners = new Vector3[4];
             rectTransform.GetWorldCorners(corners);
@@ -653,7 +665,7 @@ namespace UnityEngine.EventSystems
             return Vector3.Cross(BottomEdge, LeftEdge).normalized;
         }
 
-        private readonly MouseState m_MouseState = new MouseState();
+        protected readonly MouseState m_MouseState = new MouseState();
 
         // The following 2 functions are equivalent to PointerInputModule.GetMousePointerEventData but are customized to
         // get data for ray pointers and canvas mouse pointers.
@@ -697,7 +709,8 @@ namespace UnityEngine.EventSystems
                     rayData.WorldNormal = raycast.worldNormal;
                 }
 
-                m_Cursor.SetCursorRay(handRay);
+                if (m_Cursor)
+                    m_Cursor.SetCursorRay(handRay);
 
                 OVRRaycaster ovrRaycaster = raycast.module as OVRRaycaster;
                 // We're only interested in intersections from OVRRaycasters
@@ -707,6 +720,14 @@ namespace UnityEngine.EventSystems
                     // so even though this raycast came from a world space ray we must get a screen
                     // space position for the camera attached to this raycaster for compatability
                     leftData.position = ovrRaycaster.GetScreenPosition(raycast);
+
+                    // Find the world position and normal the Graphic the ray intersected
+                    if (m_Cursor && raycast.gameObject.TryGetComponent(out RectTransform graphicRect))
+                    {
+                        Vector3 worldPos = raycast.worldPosition;
+                        Vector3 normal = GetRectTransformNormal(graphicRect);
+                        m_Cursor.SetCursorStartDest(handRay.position, worldPos, normal);
+                    }
                 }
 
                 // Now process physical raycast intersections
@@ -731,7 +752,7 @@ namespace UnityEngine.EventSystems
                         }
                     }
 
-                    leftData.position = physicsRaycaster.GetScreenPos(raycast.worldPosition);
+                    leftData.position = physicsRaycaster.GetScreenPos(position);
                 }
             }
 
@@ -807,7 +828,8 @@ namespace UnityEngine.EventSystems
             leftData.pointerCurrentRaycast = raycast;
             m_RaycastResultCache.Clear();
 
-            m_Cursor.SetCursorRay(rayOrigin);
+            if (m_Cursor)
+                m_Cursor.SetCursorRay(rayOrigin);
 
             OVRRaycaster ovrRaycaster = raycast.module as OVRRaycaster;
             // We're only interested in intersections from OVRRaycasters
@@ -819,8 +841,7 @@ namespace UnityEngine.EventSystems
                 leftData.position = ovrRaycaster.GetScreenPosition(raycast);
 
                 // Find the world position and normal the Graphic the ray intersected
-                RectTransform graphicRect = raycast.gameObject.GetComponent<RectTransform>();
-                if (graphicRect != null)
+                if (m_Cursor && raycast.gameObject.TryGetComponent(out RectTransform graphicRect))
                 {
                     // Set are gaze indicator with this world position and normal
                     Vector3 worldPos = raycast.worldPosition;
@@ -847,9 +868,10 @@ namespace UnityEngine.EventSystems
                     }
                 }
 
-                leftData.position = physicsRaycaster.GetScreenPos(raycast.worldPosition);
+                leftData.position = physicsRaycaster.GetScreenPos(position);
 
-                m_Cursor.SetCursorStartDest(rayOrigin.position, position, raycast.worldNormal);
+                if (m_Cursor)
+                    m_Cursor.SetCursorStartDest(rayOrigin.position, position, raycast.worldNormal);
             }
 
             // Stick default data values in right and middle slots for compatability
@@ -954,7 +976,7 @@ namespace UnityEngine.EventSystems
             }
             else
             {
-#if UNITY_ANDROID && !UNITY_EDITOR // On android allow swiping to start drag
+#if UNITY_ANDROID && !UNITY_EDITOR && ENABLE_LEGACY_INPUT_MANAGER // On android allow swiping to start drag
                 if (useSwipeScroll && ((Vector3)pointerEvent.GetSwipeStart() - Input.mousePosition).magnitude > swipeDragThreshold)
                 {
                     return true;
@@ -990,7 +1012,7 @@ namespace UnityEngine.EventSystems
 
         protected Vector2 SwipeAdjustedPosition(Vector2 originalPosition, PointerEventData pointerEvent)
         {
-#if UNITY_ANDROID && !UNITY_EDITOR
+#if UNITY_ANDROID && !UNITY_EDITOR && ENABLE_LEGACY_INPUT_MANAGER
             // On android we use the touchpad position (accessed through Input.mousePosition) to modify
             // the effective cursor position for events related to dragging. This allows the user to
             // use the touchpad to drag draggable UI elements
@@ -1104,7 +1126,10 @@ namespace UnityEngine.EventSystems
         {
             if (instance)
             {
-                instance._trackedInputSources.Add(hand);
+                if (!instance._trackedInputSources.Contains(hand))
+                {
+                    instance._trackedInputSources.Add(hand);
+                }
             }
             else
             {
